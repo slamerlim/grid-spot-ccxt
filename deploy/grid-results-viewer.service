@@ -12,9 +12,15 @@ WorkingDirectory=/opt/grid
 BindReadOnlyPaths=/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu:/opt/grid-tools/backtest-runtime
 Environment=PYTHONPATH=/opt/grid-tools/results-viewer/lib/python3.12/site-packages:/opt/grid:/opt/grid/src
 Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=GRID_RESULTS_SHORTLIST=/opt/grid-runs/results-viewer-ssh/top10/monthly-target.bin
+Environment=GRID_RESULTS_SHORTLIST_SHA256=c2c893056eb1556d1dac64aa27cf89e7809974170a7ede79cf14aab7313da99b
+Environment=GRID_RESULTS_HISTORY=/opt/grid-runs/results-viewer-ssh/top10/continuous-history-v1.bin
+Environment=GRID_RESULTS_HISTORY_SHA256=3c86cba33ee508cd0cbec6d510f961f525b2b219bf7e2724fc785a2fbbd95a34
+Environment=STREAMLIT_CLIENT_DISABLE_DATA_EXPORT=true
 Environment=GRID_RESULTS_PUBLICATION=/opt/grid-runs/results-viewer-ssh/depth-matrix-20261122-nc93lrj3/final-publication.json
 Environment=GRID_RESULTS_MEDIANS=/opt/grid-runs/results-viewer-ssh/depth-matrix-20261122-nc93lrj3/monthly-medians-risk-v2.bin
 Environment=GRID_DETAIL_ROOT=/opt/grid-runs/results-viewer-details
+EnvironmentFile=-/opt/grid-runs/results-viewer-ssh/accounting.env
 ExecStart=/usr/bin/env /opt/grid-tools/backtest-runtime/bin/python3.12 -m streamlit run /opt/grid/scripts/results_viewer.py --server.address=127.0.0.1 --server.port=80 --server.baseUrlPath=module1/backtesting --server.headless=true --server.fileWatcherType=auto --server.runOnSave=true --browser.serverAddress=127.0.0.1 --browser.serverPort=8888 --browser.gatherUsageStats=false --client.toolbarMode=viewer
 Restart=on-failure
 RestartSec=3

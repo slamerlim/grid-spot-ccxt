@@ -282,7 +282,7 @@ void aggregate_tp_paths() {
     const auto& result = summary.at("configurations").at(0);
     const auto& overall = result.at("performance").at("total").at("overall");
     check(overall["net_profit_closed"] == "5489/250" && overall["net_loss_closed"] == "499/250" &&
-          overall["profit_factor"] == "11/1" && overall["profit_factor_status"] == "available" &&
+          !overall.contains("profit_factor") && !overall.contains("profit_factor_status") &&
           overall["sample_months"] == 0 && overall["sharpe_status"] == "insufficient_months" &&
           overall["spent"] == "523/1" && overall["peak_spent"] == "998/1",
           "monthly results must allocate both fees to closed positions and retain open exposure");

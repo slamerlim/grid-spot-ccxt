@@ -48,7 +48,6 @@ def financial_result(manifest: dict[str, Any]) -> dict[str, Any]:
                 "turnover": "0",
                 "gross_realized_profit": "0",
                 "gross_realized_loss": "0",
-                "profit_factor": None,
             },
         }
 

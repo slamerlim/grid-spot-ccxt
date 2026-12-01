@@ -30,7 +30,8 @@ def test_policy_binds_the_accepted_monthly_definitions() -> None:
     assert policy["annualization_periods"] == 12
     assert policy["monthly_risk"] == "cumulative_from_history_start"
     assert policy["risk_observations"] == "complete_calendar_month_changes_in_net_marked_pnl"
-    assert "both_fees" in str(policy["profit_factor"])
+    assert "both_fees" in str(policy["realized_profit"])
+    assert "profit_factor" not in policy
     assert policy["calendar_scope"] == "venue_own_observed_span_v1"
 
 
@@ -153,7 +154,7 @@ def test_empty_window_has_zero_finances_and_explicit_unavailable_ratios(
     assert verify_performance(plan, Path(plan["output_dir"]))["monthly_scope_rows_checked"] == 16
     total = outcome["summary"]["configurations"][0]["performance"]["total"]["overall"]
     assert total["total_pnl"] == total["spent"] == total["peak_spent"] == "0/1"
-    assert total["profit_factor"] is None and total["profit_factor_status"] == "no_closures"
+    assert "profit_factor" not in total and "profit_factor_status" not in total
     assert total["sharpe"] is None and total["sharpe_status"] == "zero_variance"
     assert total["sortino"] is None and total["sortino_status"] == "no_downside"
     for venue in outcome["summary"]["configurations"][0]["performance"]["venues"]:

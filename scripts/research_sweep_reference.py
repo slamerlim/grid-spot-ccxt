@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from fractions import Fraction as F
 from pathlib import Path
@@ -378,7 +378,20 @@ def aggregate_threshold(value: Any) -> F | None:
     return percent / 100
 
 
-def reference(plan: dict[str, Any]) -> dict[str, Any]:
+def price_phases(plan: dict[str, Any]) -> tuple[int, int, int, int]:
+    order = plan.get("intraminute_order_v1", "OHLC")
+    if order == "OHLC":
+        return (0, 1, 2, 3)
+    if order == "OLHC":
+        return (0, 2, 1, 3)
+    raise ValueError("unknown intraminute price order")
+
+
+def reference(
+    plan: dict[str, Any],
+    *,
+    observe: Callable[[str, int, dict[str, Position]], None] | None = None,
+) -> dict[str, Any]:
     """Replay a small manifest, preserving global phase and market tie order."""
     sources = sorted(plan["sources"], key=lambda row: (row["venue"], row["symbol"]))
     require_current_quotes = (
@@ -392,6 +405,7 @@ def reference(plan: dict[str, Any]) -> dict[str, Any]:
             if plan.get("start_ms", ts) <= ts < plan.get("end_ms", ts + 1):
                 groups.setdefault(ts, []).append((source, tuple(row[1:])))
     result: dict[str, Any] = {}
+    phases = price_phases(plan)
     for config in plan["configurations"]:
         states = {
             s["id"]: Position(
@@ -419,10 +433,12 @@ def reference(plan: dict[str, Any]) -> dict[str, Any]:
         global_cycle = AggregateCycle()
         venue_cycles = {venue: AggregateCycle() for venue in venue_members}
         for ts, rows in sorted(groups.items()):
-            for phase in range(4):
+            for phase, price_index in enumerate(phases):
                 timestamp = ts + phase * 1000
                 for source, prices in rows:
-                    states[source["id"]].point(F(prices[phase]), timestamp)
+                    states[source["id"]].point(F(prices[price_index]), timestamp)
+                if observe is not None:
+                    observe(config["id"], timestamp, states)
                 total_metrics.observe(members, timestamp)
                 if not extended:
                     continue
@@ -458,6 +474,8 @@ def reference(plan: dict[str, Any]) -> dict[str, Any]:
                 total_metrics.observe(members, timestamp)
                 for venue, scoped in venue_members.items():
                     venue_metrics[venue].observe(scoped, timestamp)
+                if observe is not None:
+                    observe(config["id"], timestamp, states)
         result[config["id"]] = {
             "pairs": states,
             "peak_spent": total_metrics.peak_spent,

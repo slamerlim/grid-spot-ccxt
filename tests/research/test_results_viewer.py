@@ -26,6 +26,12 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def isolated_viewer_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GRID_DETAIL_ROOT", str(tmp_path / "detail-jobs"))
+    monkeypatch.delenv("GRID_RESULTS_ACCOUNTING", raising=False)
+
+
 def main_table(app: AppTest) -> dict[str, Any]:
     frame = app.dataframe[0].value
     return {"rows": frame.to_dict("records"), "columns": [{"key": key} for key in frame.columns]}
@@ -164,8 +170,8 @@ def test_archive_and_every_projection_match_existing_exact_decoder(published: Pa
                 )
                 assert row["total_pnl"] == Fraction(expected["total_pnl"])
                 assert row["buy_floor_pct"] == -60
-                assert row["profit_factor"] is None
-                assert row["profit_factor_status"] == "Нет закрытий"
+                assert "profit_factor" not in row
+                assert "profit_factor_status" not in row
                 if period == "overall":
                     assert row["global_exits"] == 2
                     assert row["exchange_exits"] == (
@@ -288,7 +294,7 @@ def test_venue_period_selector_resets_when_switching_to_shorter_history(
     assert app.selectbox(key="selected_period").value == "overall"
     app.selectbox(key="selected_period").set_value("2024-02").run()
     assert not app.exception and len(main_table(app)["rows"]) == 3
-    assert "total_pnl" in {column["key"] for column in main_table(app)["columns"]}
+    assert "return_pct" in {column["key"] for column in main_table(app)["columns"]}
 
 
 def test_integrity_and_completed_publication_required(published: Path) -> None:
@@ -344,8 +350,6 @@ def test_numeric_filter_and_sort_do_not_collapse_to_binary_float() -> None:
     assert not viewer.matches(None, "≠", 4)
     with pytest.raises(ValueError, match="граница"):
         viewer.matches(3, "Между", 4, 2)
-    output = viewer.exact_csv(rows, ["id", "fees"])
-    assert str(small) in output and str(large) in output
 
 
 @pytest.mark.parametrize("text", ["NaN", "Inf", "-Infinity", "1/0", "nonsense"])
@@ -418,7 +422,6 @@ def test_monthly_charts_keep_month_axis_and_gaps_without_changing_exact_rows(
         (("pnl_cumulative",), False),
         (("total_pnl",), True),
         (("sharpe", "sortino"), False),
-        (("profit_factor",), False),
     ):
         spec = app_module.monthly_chart(months["total"], keys, "Fixture", bars=bars).to_dict()
         assert spec["encoding"]["x"]["field"] == "month"
@@ -429,6 +432,24 @@ def test_monthly_charts_keep_month_axis_and_gaps_without_changing_exact_rows(
         if keys == ("sharpe", "sortino"):
             assert all(row["value"] is None for row in plotted)
     assert months == before
+
+
+def test_detail_trajectory_uses_one_scope_peak_for_every_point() -> None:
+    interval = {
+        "first_ms": 1000,
+        "last_ms": 4000,
+        "pnl_min_ms": 2000,
+        "pnl_max_ms": 3000,
+        "pnl_first": "2/3",
+        "pnl_min": "-1/3",
+        "pnl_max": "4/3",
+        "pnl_last": "1/3",
+        "detail": {"orders": [0, 3, 1, 2, 0, 1, 2, 3]},
+    }
+    chart = app_module.trajectory_chart([interval], "pnl", "PnL", Fraction(10, 3))
+    assert chart.data["value"].tolist() == [20, -10, 40, 10]
+    assert "%" in chart.to_dict()["encoding"]["y"]["title"]
+    assert "USDT" not in str(chart.to_dict())
 
 
 def test_only_valid_double_click_id_opens_permalink(
@@ -517,7 +538,7 @@ def median_period(pnl: str, peak: str, factor: str | None) -> dict[str, Any]:
     }
 
 
-def test_medians_use_full_months_exact_percentages_and_available_pf_including_zero() -> None:
+def test_medians_use_full_months_exact_percentages_and_ignore_legacy_fields() -> None:
     periods = [
         median_period("1", "100", "1"),
         median_period("6", "200", "3"),
@@ -527,13 +548,11 @@ def test_medians_use_full_months_exact_percentages_and_available_pf_including_ze
         dict(median_period("9999", "1", "9999"), complete_month=False),
     ]
     summary = viewer.monthly_medians(periods)
-    # Returns: -2%, 1%, 3%, 50%; PF: 0, 1, 3. Neither ratio is a ratio of medians.
+    # The four defined monthly percentages are -2%, 1%, 3% and 50%.
     assert summary["median_monthly_pnl_pct"] == Fraction(2)
-    assert summary["median_monthly_profit_factor"] == Fraction(1)
-    assert [summary[key] for key in viewer.LEGACY_MEDIAN_KEYS[2:]] == [5, 4, 1, 3, 2]
-    assert summary["monthly_net_pnl_ratio"] == Fraction(57, 2)
+    assert "median_monthly_profit_factor" not in summary
+    assert [summary[key] for key in viewer.MEDIAN_KEYS[1:4]] == [5, 4, 1]
     assert (summary["positive_pnl_months"], summary["negative_pnl_months"]) == (3, 1)
-    assert summary["monthly_net_pnl_ratio_status"] == "available"
     assert summary["median_monthly_drawdown_pct"] is None
     assert summary["median_drawdown_status"] == "Ещё не рассчитано"
 
@@ -546,16 +565,14 @@ def test_median_never_loses_small_exact_differences_or_invents_missing_values() 
     )
     expected = (values[1] + values[2]) / 2
     assert result["median_monthly_pnl_pct"] == expected
-    assert result["median_monthly_profit_factor"] == expected
     missing = viewer.monthly_medians([median_period("0", "0", None)])
     assert missing["median_monthly_pnl_pct"] is None
-    assert missing["median_monthly_profit_factor"] is None
-    assert missing["median_pf_months"] == 0 and missing["median_pf_missing_months"] == 1
-    assert missing["monthly_net_pnl_ratio"] is None
-    assert missing["monthly_net_pnl_ratio_status"] == "no_negative_months"
-    assert viewer.monthly_medians([])["monthly_net_pnl_ratio_status"] == "no_full_months"
-    with pytest.raises(ValueError, match="PF"):
-        viewer.monthly_medians([dict(median_period("0", "1", "2"), net_loss_closed="3")])
+    assert missing["median_pnl_missing_months"] == 1
+    assert viewer.monthly_medians([])["full_months"] == 0
+    old = median_period("0", "1", "2")
+    assert viewer.monthly_medians([old]) == viewer.monthly_medians(
+        [dict(old, profit_factor="ignored")]
+    )
 
 
 def test_median_index_is_exact_bound_to_source_and_read_only(
@@ -567,29 +584,41 @@ def test_median_index_is_exact_bound_to_source_and_read_only(
     for config_id, scopes in medians.items():
         totals, _ = viewer.read_configuration(archive, config_id)
         for total, (venue, row) in zip(totals, scopes.items(), strict=True):
-            assert all(
-                total[key]
-                == (
-                    viewer.STATUS.get(str(value), str(value))
-                    if key == "monthly_net_pnl_ratio_status"
-                    else value
-                )
-                for key, value in row.items()
-            ), venue
+            assert all(total[key] == value for key, value in row.items()), venue
     output = tmp_path / "viewer-medians.bin"
     viewer.save_medians(archive, medians, output)
     assert viewer.load_medians(archive, output) == medians
     legacy = tmp_path / "viewer-medians-legacy.bin"
     with monkeypatch.context() as patcher:
-        patcher.setattr(viewer, "MEDIAN_KEYS", viewer.LEGACY_MEDIAN_KEYS)
-        viewer.save_medians(archive, medians, legacy)
-    legacy_rows = viewer.load_medians(archive, legacy)
-    assert all(
-        row["monthly_net_pnl_ratio"] is None
-        and row["monthly_net_pnl_ratio_status"] == "not_computed"
-        for scopes in legacy_rows.values()
-        for row in scopes.values()
-    )
+        old_keys = (
+            "median_monthly_pnl_pct",
+            "retired_value",
+            "full_months",
+            "median_pnl_months",
+            "median_pnl_missing_months",
+            "retired_count",
+            "retired_missing",
+        )
+        patcher.setattr(viewer, "MEDIAN_KEYS", old_keys)
+        old = {
+            cid: {
+                scope: {
+                    **row,
+                    "retired_value": Fraction(123),
+                    "retired_count": 1,
+                    "retired_missing": 0,
+                }
+                for scope, row in scopes.items()
+            }
+            for cid, scopes in medians.items()
+        }
+        viewer.save_medians(archive, old, legacy)
+    for config_id, scopes in viewer.load_medians(archive, legacy).items():
+        for scope, row in scopes.items():
+            assert (
+                row["median_monthly_pnl_pct"] == medians[config_id][scope]["median_monthly_pnl_pct"]
+            )
+            assert row["positive_pnl_months"] is None and "retired_value" not in row
     assert before == {
         path.name: sha(path) for path in published.parent.iterdir() if path.name in before
     }
@@ -606,13 +635,21 @@ def test_median_index_is_exact_bound_to_source_and_read_only(
 
 def test_complete_utc_month_flags_are_checked_against_actual_boundaries() -> None:
     period = fixture_row(0)["performance"]["total"]["monthly"][0]
-    assert list(viewer._packed_periods([matrix._pack_period(period)], ("2024-01",)))
+    assert list(
+        viewer._packed_periods(
+            [matrix._pack_period(period, matrix.LEGACY_PERIOD_FIELDS)], ("2024-01",)
+        )
+    )
     for changed in (
         dict(period, start_ms=period["start_ms"] + 1),
         dict(period, complete_month=False),
     ):
         with pytest.raises(ValueError, match="месяца UTC"):
-            list(viewer._packed_periods([matrix._pack_period(changed)], ("2024-01",)))
+            list(
+                viewer._packed_periods(
+                    [matrix._pack_period(changed, matrix.LEGACY_PERIOD_FIELDS)], ("2024-01",)
+                )
+            )
 
 
 def test_leaders_use_exact_net_usdt_and_deterministic_ties() -> None:
@@ -672,6 +709,7 @@ def test_flat_hour_label_and_median_cards_only_on_matching_publication(
     for row in rows:
         performance = row["performance"]
         for scope in (performance["total"], *performance["venues"]):
+            scope["overall"]["peak_spent"] = "1/1"
             for month in scope["monthly"]:
                 month["peak_spent"] = "1/1"
     # The last configuration has the largest one-month median, but not full coverage.
@@ -701,11 +739,15 @@ def test_flat_hour_label_and_median_cards_only_on_matching_publication(
 
 
 def test_streamlit_table_filters_sorts_and_selects_month(
-    published: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # AppTest's asyncio loop needs its local socketpair; internet sockets stay blocked.
     pytest_socket.enable_socket()
     pytest_socket.disable_socket(allow_unix_socket=True)
+    rows = [fixture_row(i) for i in range(3)]
+    for row, peak in zip(rows, ("1/1", "3/1", "0/1"), strict=True):
+        row["performance"]["total"]["overall"]["peak_spent"] = peak
+    published = publish_rows(tmp_path, rows)
     monkeypatch.setenv("GRID_RESULTS_PUBLICATION", str(published))
     app = AppTest.from_file(str(Path(__file__).resolve().parents[2] / "scripts/results_viewer.py"))
     app.run(timeout=20)
@@ -713,26 +755,44 @@ def test_streamlit_table_filters_sorts_and_selects_month(
     displayed = {column["key"] for column in main_table(app)["columns"]}
     assert {
         "id",
-        "total_pnl",
         "return_pct",
         "median_monthly_pnl_pct",
         "max_drawdown_pct",
     } <= displayed
-    hidden = {"spent", "peak_spent", "buy_count", "sell_count", "sharpe", "sortino"}
+    hidden = {
+        "total_pnl",
+        "spent",
+        "peak_spent",
+        "buy_count",
+        "sell_count",
+        "fees",
+        "max_drawdown",
+        "profit_factor",
+        "profit_factor_status",
+        "median_monthly_profit_factor",
+        "monthly_net_pnl_ratio",
+    }
+    for widget in (*app.selectbox, *app.multiselect):
+        assert "USDT" not in str(widget.options)
+        assert not any("PF" in name or "Прибыль / убыток" in name for name in widget.options)
+
     assert not hidden & displayed
     assert not hidden & set(app_module.MAIN_COLUMNS)
     leader_values = [metric.value for metric in app.metric]
+    assert all("%" in value for value in leader_values)
+    assert rows[0]["id"] in app.metric[0].label
+    assert rows[1]["id"] in app.metric[1].label
     assert len(leader_values) == 2
     assert len(app.get("link_button")) == 2
     next(widget for widget in app.selectbox if widget.label == "Сортировать по").set_value(
-        "total_pnl"
+        "return_pct"
     )
     app.checkbox[0].check().run()
-    assert main_table(app)["rows"][0]["id"] == fixture_row(2)["id"]
+    assert main_table(app)["rows"][0]["id"] == fixture_row(0)["id"]
     next(widget for widget in app.selectbox if widget.label == "Период").set_value("2024-02").run()
     assert not app.exception and len(main_table(app)["rows"]) == 3
     assert next(widget for widget in app.selectbox if widget.label == "Сортировать по").value == (
-        "total_pnl"
+        "return_pct"
     )
     next(widget for widget in app.multiselect if widget.label == "Поля для фильтрации").set_value(
         ["step_pct"]
@@ -764,13 +824,27 @@ def test_streamlit_configuration_page_shows_months_and_all_venue_totals(
     assert len(app.dataframe) == 2
     assert len(app.dataframe[0].value) == 2
     assert list(app.dataframe[0].value["month"]) == ["2024-01", "2024-02"]
+    hidden = {
+        "total_pnl",
+        "pnl_cumulative",
+        "fees",
+        "spent",
+        "peak_spent",
+        "max_drawdown",
+        "profit_factor",
+        "median_monthly_profit_factor",
+        "monthly_net_pnl_ratio",
+    }
+    for table in app.dataframe:
+        assert not hidden.intersection(table.value.columns)
+    for element in (*app.caption, *app.markdown):
+        assert "USDT" not in element.value
+        assert "PF" not in element.value and "profit factor" not in element.value.lower()
     assert len(app.dataframe[1].value) == 3
-    assert len(app.get("vega_lite_chart")) == 6
+    assert len(app.get("vega_lite_chart")) == 3
     assert [metric.value for metric in app.metric] == [
         "Недоступно",
         "Ещё не рассчитано",
-        "Не определён",
-        "Нет убыточных полных месяцев",
     ]
     app.selectbox(key="detail_scope").set_value("okx").run()
     assert not app.exception and len(app.dataframe[0].value) == 2
@@ -786,10 +860,10 @@ def test_detail_permalink_opens_full_page_and_rejects_unknown_id(
     app = AppTest.from_file(str(Path(__file__).resolve().parents[2] / "scripts/results_viewer.py"))
     app.query_params["config"] = fixture_row(1)["id"]
     app.run(timeout=20)
-    assert not app.exception and len(app.dataframe) == 2 and len(app.metric) == 4
-    assert len(app.get("vega_lite_chart")) == 6
+    assert not app.exception and len(app.dataframe) == 2 and len(app.metric) == 2
+    assert len(app.get("vega_lite_chart")) == 3
     assert any(heading.value == fixture_row(1)["id"] for heading in app.subheader)
-    assert any("PF: учтено 0, пропущено 2" in item.value for item in app.caption)
+    assert any("PnL: учтено 0, пропущено 2" in item.value for item in app.caption)
     app.query_params["config"] = "unknown"
     app.run()
     assert not app.exception and "Неизвестная конфигурация" in app.error[0].value

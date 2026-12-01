@@ -155,8 +155,7 @@ std::string metrics_json(const SimulationMetrics& metrics) {
         ",\"fully_filled_ordinary_basket_sells\":" + std::to_string(metrics.ordinary_basket_sells) +
         ",\"portfolio_exit_sells\":" + std::to_string(metrics.portfolio_exit_sells) +
         ",\"turnover\":" + number(metrics.turnover) + ",\"gross_realized_profit\":" + number(metrics.gross_profit) +
-        ",\"gross_realized_loss\":" + number(metrics.gross_loss) + ",\"profit_factor\":" +
-        (metrics.sell_count >= 2 && metrics.gross_loss.sign() > 0 ? number(ratio_display(metrics.gross_profit / metrics.gross_loss)) : "null") +
+        ",\"gross_realized_loss\":" + number(metrics.gross_loss) +
         ",\"ambiguous_bars\":" + std::to_string(metrics.ambiguous_bars) +
         ",\"tick_incompatible_bars\":" + std::to_string(metrics.tick_incompatible_bars) +
         ",\"tick_incompatible_fields\":" + std::to_string(metrics.tick_incompatible_fields) +

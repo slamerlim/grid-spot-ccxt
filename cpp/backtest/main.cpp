@@ -4,6 +4,7 @@
 #include "study.hpp"
 #include "comparison.hpp"
 #include "sweep.hpp"
+#include "sweep_selection_features.hpp"
 
 #include <charconv>
 #include <iostream>
@@ -33,6 +34,7 @@ void usage() {
               << "grid_backtest replay STUDY_TSV_FILE\n"
               << "grid_backtest compare-reference CONFIG_JSON_FILE\n"
               << "grid_backtest research-sweep PLAN_JSON_FILE\n"
+              << "grid_backtest selection-features PLAN_JSON_FILE\n"
               << "grid_backtest math-grid ANCHOR SPACING PRICE_TICK INDEX...\n"
               << "grid_backtest math-buy PRICE <MARKET> <BUY_FEE> <SELL_FEE> SPACING NET_TARGET AVAILABLE_QUOTE\n"
               << "grid_backtest math-tp OWNED COST <MARKET> <SELL_FEE> SPACING NET_TARGET\n"
@@ -47,6 +49,7 @@ int main(int argc, char** argv) {
         const std::string_view command(argv[1]);
         if (command == "compare-reference" && argc == 3) return grid::comparison::run(argv[2]);
         if (command == "research-sweep" && argc == 3) return grid::sweep::run(argv[2]);
+        if (command == "selection-features" && argc == 3) return grid::sweep::selection::prepare_features(argv[2]);
         if (command == "scan" && argc >= 3 && argc <= 5) {
             bool gaps = false;
             std::string digest;

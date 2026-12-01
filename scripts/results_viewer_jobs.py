@@ -17,6 +17,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -45,6 +46,9 @@ SOURCE_FILES = (
     "scripts/research_sweep_verify.py",
     "scripts/research_sweep_sources.py",
     "cpp/backtest/sweep.cpp",
+    "cpp/backtest/sweep_balance_scope.inc",
+    "cpp/backtest/sweep_balance_observer.inc",
+    "cpp/backtest/sweep_limit_orders.inc",
     "cpp/backtest/sweep.hpp",
     "cpp/backtest/sweep_units.cpp",
     "cpp/backtest/sweep_units.hpp",
@@ -60,11 +64,16 @@ def code_identity() -> str:
     return matrix._digest({name: runner.sha256(root / name) for name in SOURCE_FILES})
 
 
+def _pack_ratio(value: str) -> msgpack.ExtType:
+    return msgpack.ExtType(42, msgpack.packb([matrix._integer_bytes(v) for v in value.split("/")]))
+
+
+_cached_ratio = lru_cache(maxsize=4096)(_pack_ratio)
+
+
 def _pack(value: Any) -> Any:
     if isinstance(value, str) and RATIO.fullmatch(value):
-        return msgpack.ExtType(
-            42, msgpack.packb([matrix._integer_bytes(v) for v in value.split("/")])
-        )
+        return _cached_ratio(value) if len(value) <= 256 else _pack_ratio(value)
     if isinstance(value, dict):
         return {key: _pack(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -338,9 +347,21 @@ def _matrix_detail(binary: Path, request: dict[str, Any], output: Path) -> dict[
     legacy = dict(actual)
     legacy.pop("detail")
     if legacy != expected:
-        raise ValueError(
-            "Подробный расчёт не совпал с исходными финансовыми результатами или хешами"
-        )
+        if not (
+            legacy["performance"]["schema"] == matrix.MONTHLY_V2
+            and expected["performance"]["schema"] == matrix.MONTHLY_V1
+        ):
+            raise ValueError(
+                "Подробный расчёт не совпал с исходными финансовыми результатами или хешами"
+            )
+        from scripts.research_accounting_output import archive_match
+
+        try:
+            archive_match(legacy, expected)
+        except ValueError as error:
+            raise ValueError(
+                "Подробный расчёт не совпал с исходными финансовыми результатами или хешами"
+            ) from error
     verify_drawdowns(actual)
     identity = {
         "schema": SCHEMA,
@@ -616,6 +637,8 @@ def _checked_attempt(job: Path, raw: str) -> Path:
 
 
 def serve(publication: Path, binary: Path, root: Path) -> None:
+    from scripts import results_accounting_jobs as accounting_jobs
+
     root.mkdir(parents=True, exist_ok=True)
     with (root / "worker.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -625,19 +648,27 @@ def serve(publication: Path, binary: Path, root: Path) -> None:
             "binary_sha256": runner.sha256(binary),
             "code_sha256": code_identity(),
         }
-        runner.write_json(root / "worker.json", installed)
-        if (root / "active.json").exists():
-            active = _job(root, runner.read_json(root / "active.json")["job_id"])
-            previous = status(active)
-            if previous["status"] in LIVE:
-                runner.write_json(
-                    active / "status.json",
-                    {
-                        **previous,
-                        "status": "INTERRUPTED",
-                        "error": "Worker был перезапущен; продолжение только вручную",
-                    },
-                )
+        if accounting_path := os.environ.get("GRID_RESULTS_ACCOUNTING"):
+            from scripts.results_accounting import open_publication
+
+            accounting = open_publication(Path(accounting_path))
+            installed.update(
+                accounting_publication=str(accounting.path), accounting_sha256=accounting.sha256
+            )
+        with _requests_lock(root):
+            runner.write_json(root / "worker.json", installed)
+            if (root / "active.json").exists():
+                active = _job(root, runner.read_json(root / "active.json")["job_id"])
+                previous = status(active)
+                if previous["status"] in LIVE:
+                    runner.write_json(
+                        active / "status.json",
+                        {
+                            **previous,
+                            "status": "INTERRUPTED",
+                            "error": "Worker был перезапущен; продолжение только вручную",
+                        },
+                    )
         while True:
             selected = None
             with _requests_lock(root):
@@ -668,6 +699,9 @@ def serve(publication: Path, binary: Path, root: Path) -> None:
                 time.sleep(1)
                 continue
             request = runner.read_json(selected / "request.json")
+            if request.get("action") == accounting_jobs.ACTION:
+                accounting_jobs.run_selected(root, installed, selected, attempt, request)
+                continue
             request.update(
                 action="matrix-detail",
                 publication=installed["publication"],

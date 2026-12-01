@@ -176,6 +176,15 @@ def test_default_and_explicit_sixty_keep_frozen_financial_results(
         },
     ]
     _, old = _run(Path(configured), sources, configurations, tmp_path / "old", 1)
+    # The current report intentionally retires two fields; retain the exact
+    # frozen comparison for every other property, including all monthly data.
+    for row in old["configurations"]:
+        performance = row["performance"]
+        if performance["schema"] == "grid-monthly-performance-v1":
+            performance["schema"] = "grid-monthly-performance-v2"
+            for scope in [performance["total"], *performance["venues"]]:
+                for period in [scope["overall"], *scope["monthly"]]:
+                    del period["profit_factor"], period["profit_factor_status"]
     for name, configs in (
         ("default", configurations),
         ("explicit", [dict(row, grid_depth_pct="60") for row in configurations]),

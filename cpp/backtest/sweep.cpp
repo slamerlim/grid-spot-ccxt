@@ -1,5 +1,6 @@
 #include "sweep.hpp"
 #include "sweep_units.hpp"
+#include "sweep_selection_features.hpp"
 #include "history.hpp"
 #include <json.hpp>
 
@@ -8,6 +9,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <cmath>
 #include <charconv>
 #include <condition_variable>
 #include <csignal>
@@ -245,6 +247,13 @@ struct Source {
     Integer quantity_coefficient{1}, minimum_cost_units;
     std::unique_ptr<units::Float32Coefficient> price_coefficient;
     Integer to_total{1}, to_venue{1};
+    bool shared_mark_scale = false;
+    void add_mark_change(const Integer& change, Integer& total_value, Integer& venue_value) const {
+        const auto venue_change = change * to_venue;
+        venue_value += venue_change;
+        if (shared_mark_scale) total_value += venue_change;
+        else total_value += change * to_total;
+    }
     std::array<const std::vector<units::PreparedProduct>*, 20> grid_products {};
     explicit Source(const J& j) : id(j.at("id")), venue(j.at("venue")), symbol(j.at("symbol")),
         path(j.at("path")), sha256(j.at("sha256")), records(j.at("records")),
@@ -545,9 +554,7 @@ struct MonthRecord {
             {"total_pnl", scale.render(pnl)}, {"realized_gross", scale.render(realized)}, {"fees", scale.render(fees)},
             {"buy_count", buys}, {"sell_count", sells}, {"net_profit_closed", scale.render(profit)},
             {"net_loss_closed", scale.render(loss)}, {"winning_closures", wins},
-            {"losing_closures", losses}, {"breakeven_closures", breakevens},
-            {"profit_factor", loss.sign() > 0 ? J(profit.fraction(loss)) : J(nullptr)},
-            {"profit_factor_status", sells == 0 ? "no_closures" : (loss.sign() == 0 ? "no_losses" : "available")}};
+            {"losing_closures", losses}, {"breakeven_closures", breakevens}};
     }
 };
 struct Performance {
@@ -653,15 +660,22 @@ struct Performance {
         return rows;
     }
 };
+#include "sweep_balance_scope.inc"
+
 struct Pair {
+    bool balance_order_dirty = true, balance_buy_permitted = false;
     Metrics metrics;
     const Source* source = nullptr;
-    Integer quantity;
+    Integer quantity, accepted_sell_lots;
+    bool limit_accounting = false;
     Rational anchor, floor, buy, sell;
     bool started = false, reseed = false;
     unsigned level = 0;
     std::uint32_t buy_bits = 0, sell_bits = last_float + 1, last_bits = 0;
     std::int64_t last_ms = 0, entry_ms = 0;
+    std::int64_t anchor_ms = 0, third_buy_ms = 0;
+    unsigned profile_buys = 0;
+    bool coin_tp = false, initial_tp = false;
     Digest digest {};
     Rational exact_quantity() const { return source->quantity_scale.decode(quantity * source->quantity_coefficient); }
     std::string render_quantity() const { return source->quantity_scale.render(quantity * source->quantity_coefficient); }
@@ -671,6 +685,9 @@ struct Pair {
             {"last_bits", last_bits}, {"last_ms", last_ms}, {"entry_ms", entry_ms},
             {"trade_hash", hex(digest.data(), digest.size())}};
         if (reseed) result["reseed"] = true;
+        if (limit_accounting) result["accepted_sell_lots"] = accepted_sell_lots.str();
+        if (anchor_ms || third_buy_ms || profile_buys || coin_tp || initial_tp)
+            result["control_profile"] = J::array({anchor_ms, third_buy_ms, profile_buys, coin_tp, initial_tp});
         return result;
     }
     void restore(const J& j, const Rational& floor_factor) {
@@ -678,11 +695,21 @@ struct Pair {
         anchor = checkpoint_number(j.at("anchor")); buy = checkpoint_number(j.at("buy"));
         sell = checkpoint_number(j.at("sell")); started = j.at("started"); level = j.at("level");
         reseed = j.value("reseed", false);
+        if (limit_accounting) accepted_sell_lots = Integer(j.at("accepted_sell_lots").get<std::string>());
         last_bits = j.at("last_bits"); last_ms = j.at("last_ms"); entry_ms = j.at("entry_ms");
         digest = parse_digest(j.at("trade_hash"));
+        const auto profile = j.value("control_profile", J::array({0, 0, 0, false, false}));
+        anchor_ms = profile.at(0); third_buy_ms = profile.at(1); profile_buys = profile.at(2);
+        coin_tp = profile.at(3); initial_tp = profile.at(4);
+        require(anchor_ms >= 0 && third_buy_ms >= 0 && profile_buys <= 3 &&
+                (quantity.sign() > 0 || (profile_buys == 0 && third_buy_ms == 0 && !initial_tp)),
+                "invalid control profile checkpoint state");
         require(level <= 184 && quantity.sign() >= 0 && buy.sign() >= 0 && sell.sign() >= 0 &&
                 ((started && anchor.sign() > 0 && last_bits > 0 && last_bits <= last_float) ||
-                 (!started && quantity.sign() == 0 && last_bits == 0)), "invalid checkpoint position");
+                 (!started && quantity.sign() == 0 && (last_bits == 0 || (limit_accounting && last_bits <= last_float)))),
+                "invalid checkpoint position");
+        require(accepted_sell_lots.sign() >= 0 && accepted_sell_lots <= quantity &&
+                (accepted_sell_lots.sign() == 0 || sell.sign() > 0), "invalid checkpoint SELL reservation");
         require(!reseed || (quantity.sign() == 0 && buy.sign() == 0 && sell.sign() == 0), "invalid checkpoint reseed");
         floor = anchor * floor_factor;
         require(buy.sign() == 0 || buy >= floor, "checkpoint BUY below floor");
@@ -690,6 +717,8 @@ struct Pair {
         sell_bits = sell.sign() > 0 ? sell_cutoff(sell) : last_float + 1;
     }
 };
+#include "sweep_pair_monthly.inc"
+
 // Only immutable numeric text is cached. Config ID, sequence, trade time,
 // quote time and digest are always generated for the actual trade. A direct
 // mapped per-thread table bounds memory and needs no locks or entry allocation.
@@ -781,19 +810,24 @@ std::pair<Rational, std::uint32_t> grid_level(const std::vector<units::PreparedP
 struct Cycle {
     Integer baseline_realized, baseline_fees, peak_spent, threshold, baseline_target;
     Integer value_cutoff;
-    bool cutoff_dirty = true, cutoff_fallback = false;
+    bool cutoff_dirty = true, cutoff_fallback = false, exiting = false, mature_target = false;
     std::int64_t peak_ms = 0, last_exit_ms = 0;
     std::uint64_t completed = 0;
     void invalidate() { cutoff_dirty = true; }
-    void observe(const Metrics& metrics, std::int64_t timestamp, unsigned half_percent) {
-        if (metrics.spent > peak_spent) {
-            peak_spent = metrics.spent; peak_ms = timestamp; invalidate();
-            if (half_percent != 0)
-                threshold = peak_spent * Integer(static_cast<std::int64_t>(half_percent) * 5) + baseline_target;
-        }
+    void set_threshold(unsigned half_percent) {
+        if (half_percent == 0) return;
+        threshold = baseline_target + (mature_target ? peak_spent * Integer(73) +
+            Integer::ceil_div_positive(peak_spent * Integer(3), Integer(4)) :
+            peak_spent * Integer(static_cast<std::int64_t>(half_percent) * 5));
+    }
+    void observe(const Metrics& metrics, std::int64_t timestamp, unsigned half_percent, bool matured = false) {
+        const bool new_peak = metrics.spent > peak_spent;
+        if (new_peak) { peak_spent = metrics.spent; peak_ms = timestamp; }
+        if (!new_peak && mature_target == matured) return;
+        mature_target = matured; invalidate(); set_threshold(half_percent);
     }
     bool triggered(const Metrics& metrics, const Integer& pnl, unsigned half_percent) {
-        if (half_percent == 0 || peak_spent.sign() == 0) return false;
+        if (exiting || half_percent == 0 || peak_spent.sign() == 0) return false;
         if (cutoff_dirty) {
             // 1000 * (cash_basis + value) - 2 * value >= threshold.
             // Value is a nonnegative exact integer in this scope's scale, so
@@ -814,20 +848,24 @@ struct Cycle {
         return metrics.value >= value_cutoff;
     }
     void reset(const Metrics& metrics, std::int64_t timestamp) {
+        exiting = false;
         require(metrics.spent.sign() == 0 && metrics.value.sign() == 0, "aggregate cycle reset with open exposure");
         if (peak_spent.sign() > 0) ++completed;
         baseline_realized = metrics.realized; baseline_fees = metrics.fees;
         baseline_target = (baseline_realized - baseline_fees) * Integer(1000);
-        peak_spent = Integer(); threshold = Integer(); peak_ms = 0;
+        peak_spent = Integer(); threshold = Integer(); peak_ms = 0; mature_target = false;
         invalidate();
         last_exit_ms = timestamp;
     }
     J report(const Metrics& metrics) const {
-        return {{"baseline_realized_gross", metrics.render(baseline_realized)},
+        J result {{"baseline_realized_gross", metrics.render(baseline_realized)},
             {"baseline_fees", metrics.render(baseline_fees)}, {"peak_spent", metrics.render(peak_spent)},
             {"peak_spent_ms", peak_ms}, {"last_exit_ms", last_exit_ms}, {"completed_count", completed}};
+        if (mature_target) result["mature_target"] = true;
+        return result;
     }
     void restore(const J& j, const Metrics& metrics, unsigned half_percent) {
+        exiting = j.value("exiting", false);
         baseline_realized = metrics.scale->encode(checkpoint_number(j.at("baseline_realized_gross")));
         baseline_fees = metrics.scale->encode(checkpoint_number(j.at("baseline_fees")));
         peak_spent = metrics.scale->encode(checkpoint_number(j.at("peak_spent")));
@@ -835,8 +873,8 @@ struct Cycle {
         require(baseline_fees.sign() >= 0 && baseline_fees <= metrics.fees && peak_spent >= metrics.spent &&
                 peak_ms >= 0 && last_exit_ms >= 0, "invalid checkpoint aggregate cycle");
         baseline_target = (baseline_realized - baseline_fees) * Integer(1000);
-        if (half_percent != 0)
-            threshold = peak_spent * Integer(static_cast<std::int64_t>(half_percent) * 5) + baseline_target;
+        mature_target = j.value("mature_target", false);
+        set_threshold(half_percent);
         invalidate();
     }
 };
@@ -903,7 +941,53 @@ struct Block {
     }
 };
 
+// The dispatcher prepares each hour once for all workers. Pair ownership and
+// the selected top remain local to each configuration.
+struct SelectionObservation {
+    selection::Feature feature;
+    double protected_score = 0;
+    Rational raw_anchor, rounded_anchor;
+    std::int64_t sqrt_weight = 0;
+};
+struct SelectionHour {
+    std::int64_t timestamp = -1;
+    std::vector<SelectionObservation> observations;
+};
+struct SelectionBoundary {
+    std::size_t group;
+    std::shared_ptr<const SelectionHour> hour;
+};
+std::int64_t selection_sqrt_weight(std::int64_t weight) {
+    const auto radicand = weight * 1000000000000LL;
+    auto root = static_cast<std::int64_t>(std::sqrt(static_cast<double>(radicand)));
+    while ((root + 1) * (root + 1) <= radicand) ++root;
+    while (root * root > radicand) --root;
+    return root;
+}
+double selection_protected_score(const selection::Feature& f) {
+    return f.sigma7 * (1 - f.T7) / (1 + f.DD30 / std::max(f.sigma7, 1e-8));
+}
+
+// The same hourly price, rules and geometric step recur across top sizes and
+// rankings. Keep one bounded cache per replay, never cached financial state.
+struct SelectionLadderCache {
+    struct Entry {
+        std::uint64_t key = 0;
+        Rational cost;
+    };
+    static constexpr std::size_t entries_per_stripe = 512;
+    std::array<Entry, entries_per_stripe * 128> entries;
+    std::array<std::mutex, 128> locks;
+};
+
 struct Configuration {
+    #include "sweep_balance_observer.inc"
+    #include "sweep_limit_orders.inc"
+    bool low_before_high = false;
+    bool selection_control = false;
+    unsigned stale_entry_depth_quarters = 0;
+    Rational stale_first_factor;
+    std::int64_t mature_global_after_days = 0, third_buy_pause_days = 0;
     std::string id, encoded_id, trade_buffer;
     Rational step, tp, ratio, tp_factor, floor_factor;
     unsigned grid_depth_pct = 60;
@@ -932,7 +1016,7 @@ struct Configuration {
     std::vector<Chart> charts;
     std::vector<J> pending_series, pending_trades;
     Digest digest {};
-    bool trace = false;
+    bool trace = false, trade_trace = false;
     bool chart_enabled = true;
     std::size_t chart_pair_index = std::numeric_limits<std::size_t>::max();
     std::uint64_t traced = 0;
@@ -943,6 +1027,162 @@ struct Configuration {
     std::int64_t chart_origin = 0, chart_width = 1;
     double worker_seconds = 0;
     double last_worker_seconds = 0;
+    bool pair_monthly_enabled = false;
+    std::vector<PairMonthState> pair_months;
+    std::int64_t pair_month_start = 0, next_pair_month = 0;
+    unsigned pair_month_ordinal = 0;
+    std::vector<std::size_t> exposure_asset;
+    std::vector<WindowExposure> exposure;
+    ExposureShare exposure_venue_share;
+    unsigned exposure_dirty_venues = 0;
+    #include "portfolio_selection.inc"
+
+    void bind_exposure(const std::vector<Source>& sources) {
+        std::map<std::string_view, std::size_t> assets;
+        exposure_asset.reserve(sources.size());
+        if (selection_k) {
+            for (const auto& state : allocations) exposure_asset.push_back(state.asset);
+        } else for (const auto& source : sources) {
+                const std::string_view symbol(source.symbol);
+                const auto base = symbol.substr(0, symbol.find('/'));
+                exposure_asset.push_back(assets.try_emplace(base, assets.size()).first->second);
+            }
+        exposure.resize(venues.size() + 1);
+        for (auto& scope : exposure) {
+            scope.assets.resize(selection_k ? selection_assets.size() : assets.size());
+            scope.observed_at = chart_origin;
+        }
+    }
+    void change_exposure(const Pair& pair, const Integer& delta) {
+        const auto asset = exposure_asset[static_cast<std::size_t>(&pair - pairs.data())];
+        const auto& source = *pair.source;
+        auto& all = exposure[0];
+        auto& venue = exposure[source.venue_index + 1];
+        if (!all.asset_share.complete()) all.change(asset, delta * source.to_total);
+        if (!venue.asset_share.complete()) venue.change(asset, delta * source.to_venue);
+        exposure_dirty_venues |= 1U << source.venue_index;
+    }
+    void observe_exposure(std::int64_t timestamp) {
+        if (!exposure_dirty_venues) return;
+        exposure[0].observe(total, timestamp, open_positions);
+        const bool venue_peak_possible = !exposure_venue_share.complete();
+        Integer largest_venue;
+        for (std::size_t i = 0; i < venues.size(); ++i) {
+            if (exposure_dirty_venues & (1U << i))
+                exposure[i + 1].observe(venues[i], timestamp, venue_open_positions[i]);
+            if (venue_peak_possible) largest_venue = std::max(largest_venue, venues[i].spent * venue_to_portfolio[i]);
+        }
+        if (venue_peak_possible) exposure_venue_share.observe(largest_venue, total.spent);
+        exposure_dirty_venues = 0;
+    }
+    J exposure_checkpoint() const {
+        require(!exposure_dirty_venues, "cannot checkpoint an unobserved exposure phase");
+        J scopes = J::array();
+        for (const auto& scope : exposure) scopes.push_back(scope.save());
+        return J::array({exposure_venue_share.save(), std::move(scopes)});
+    }
+    void restore_exposure(const J& state) {
+        require(state.is_array() && state.size() == 2 && state.at(1).size() == exposure.size(),
+                "invalid exposure checkpoint roster");
+        exposure_venue_share.restore(state.at(0));
+        for (std::size_t i = 0; i < exposure.size(); ++i) {
+            const auto& metrics = i == 0 ? total : venues[i - 1];
+            exposure[i].restore(state.at(1).at(i), metrics, chart_origin, performance_window_end);
+            require(exposure[i].peak_positions >= (i == 0 ? open_positions : venue_open_positions[i - 1]),
+                    "invalid exposure checkpoint peak positions");
+        }
+        for (const auto& pair : pairs) if (pair.metrics.spent.sign()) change_exposure(pair, pair.metrics.spent);
+        exposure_dirty_venues = 0;
+    }
+    J exposure_report(std::int64_t end, const std::vector<std::string>& venue_names) const {
+        struct Ending {
+            Integer draining;
+            std::int64_t oldest = -1, oldest_draining = -1;
+        };
+        std::vector<Ending> ending(exposure.size());
+        const auto count_open = [&](std::size_t scope, const Integer& coefficient, const Pair& pair) {
+            auto& row = ending[scope];
+            const auto age = end - pair.entry_ms;
+            row.oldest = std::max(row.oldest, age);
+            if (selection_k && !allocation(pair).allowed) {
+                row.draining += pair.metrics.spent * coefficient;
+                row.oldest_draining = std::max(row.oldest_draining, age);
+            }
+        };
+        for (const auto& pair : pairs) if (pair.quantity.sign()) {
+            count_open(0, pair.source->to_total, pair);
+            count_open(pair.source->venue_index + 1, pair.source->to_venue, pair);
+        }
+        const auto row = [&](std::size_t i, const Metrics& metrics, std::size_t positions) {
+            auto report = exposure[i].report(metrics, end);
+            report["end_open_positions"] = positions;
+            report["end_oldest_open_ms"] = ending[i].oldest < 0 ? J(nullptr) : J(ending[i].oldest);
+            report["end_draining_spent"] = metrics.render(ending[i].draining);
+            report["end_oldest_draining_ms"] = ending[i].oldest_draining < 0 ? J(nullptr) : J(ending[i].oldest_draining);
+            return report;
+        };
+        auto overall = row(0, total, open_positions);
+        overall["peak_venue_cost_share"] = exposure_venue_share.report();
+        J scoped = J::array();
+        for (std::size_t i = 0; i < venues.size(); ++i) {
+            auto report = row(i + 1, venues[i], venue_open_positions[i]);
+            report["venue"] = venue_names[i];
+            scoped.push_back(std::move(report));
+        }
+        return {{"schema", "grid-exposure-v1"}, {"total", std::move(overall)}, {"venues", std::move(scoped)}};
+    }
+
+    void pair_decision(std::size_t index, PairDecision reason) {
+        if (!pair_monthly_enabled) return;
+        const auto& pair = pairs[index];
+        if (reason < PairDecision::CycleRefused && !pair.quantity.sign() &&
+            (selection_epoch + selection_hour_ms <= pair.source->first_ms ||
+                selection_epoch > pair.source->last_ms))
+            return;
+        pair_months[index].count(reason);
+    }
+    void pair_selection_change(std::size_t index, std::int64_t timestamp, bool enabled) {
+        if (!pair_monthly_enabled) return;
+        // A pending BUY backed by a saved reserve remains observable across
+        // recovery, even before the first quote refreshes transient order flags.
+        pair_months[index].eligibility(enabled, pair_reserves[index].sign() > 0, timestamp);
+    }
+    void advance_pair_months(std::int64_t timestamp) {
+        while (timestamp >= next_pair_month) {
+            require(pair_month_ordinal < 2400, "pair-month history exceeds bounded research capacity");
+            for (std::size_t i = 0; i < pairs.size(); ++i)
+                pair_months[i].advance(pairs[i], pair_month_ordinal, pair_month_start, next_pair_month);
+            ++pair_month_ordinal;
+            pair_month_start = next_pair_month;
+            next_pair_month = month_boundary(pair_month_start, true);
+        }
+    }
+    J pair_month_report(std::int64_t end) const {
+        J scopes = J::array();
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            scopes.push_back(pair_months[i].report(pairs[i], i, selection_k != 0, pair_month_ordinal,
+                pair_month_start, end));
+        return {{"schema", "grid-pair-months-v1"}, {"start_ms", chart_origin}, {"end_ms", end},
+            {"fields", {"ordinal", "p", "rp", "pnl", "fees", "peak_spent", "spent", "quantity", "value",
+                "last_ms", "buy_count", "sell_count", "decisions"}},
+            {"decision_fields", {"allowed_ms", "admitted", "cancelled", "no_features", "other_venue",
+                "invalid_ladder", "outside_top", "cycle_refused", "limit_refused"}},
+            {"pairs", std::move(scopes)}};
+    }
+    void restore_pair_months(const J& state) {
+        require(state.is_array() && state.size() == 3 && state.at(2).size() == pairs.size(),
+                "invalid pair-month checkpoint roster");
+        pair_month_start = state.at(0);
+        pair_month_ordinal = state.at(1);
+        require(pair_month_ordinal <= 2400, "pair-month checkpoint exceeds calendar capacity");
+        auto expected = chart_origin;
+        for (unsigned i = 0; i < pair_month_ordinal; ++i) expected = month_boundary(expected, true);
+        require(pair_month_start == expected && pair_month_start <= performance_window_end,
+                "invalid pair-month checkpoint month");
+        next_pair_month = month_boundary(pair_month_start, true);
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            pair_months[i].restore(state.at(2).at(i), pairs[i], selection_k != 0, pair_month_ordinal, pair_month_start);
+    }
     void bind_scales(const std::vector<Source>& sources, const Scale& total_scale, const std::vector<Scale>& venue_scales) {
         total.scale = &total_scale; charts[0].scale = &total_scale;
         for (std::size_t i = 0; i < venues.size(); ++i) {
@@ -950,6 +1190,7 @@ struct Configuration {
         }
         for (std::size_t i = 0; i < pairs.size(); ++i) {
             pairs[i].source = &sources[i]; pairs[i].metrics.scale = &sources[i].money_scale;
+            pairs[i].limit_accounting = limit_orders;
         }
         if (chart_pair_index < pairs.size()) charts.back().scale = &sources[chart_pair_index].money_scale;
         if (performance_enabled) {
@@ -987,6 +1228,13 @@ struct Configuration {
                 for (auto& chart : charts) chart.detailed = true;
             }
         }
+        if (pair_monthly_enabled) {
+            pair_months.resize(sources.size());
+            pair_month_start = chart_origin;
+            next_pair_month = month_boundary(chart_origin, true);
+            bind_exposure(sources);
+        }
+        bind_balances(sources);
         venue_pair_ranges.assign(venues.size(), {sources.size(), 0});
         for (std::size_t i = 0; i < sources.size(); ++i) {
             auto& range = venue_pair_ranges[sources[i].venue_index];
@@ -1030,24 +1278,64 @@ struct Configuration {
         }
         encoded_id = J(id).dump(); trade_buffer.reserve(1024);
     }
+    void bind_frozen_profile(const J& row) {
+        const auto& mature = row.at("mature_global_tp_v1");
+        const auto& days = mature.at("days");
+        const auto age = days.get<std::uint64_t>();
+        const auto& depth = row.at("stale_first_buy_depth_pct");
+        const auto depth_pct = depth.is_string() ? read_number(depth) :
+            depth.is_number_integer() && depth == 15 ? Rational(15) : Rational();
+        const bool has_pause = row.contains("slow_third_buy_pause_days");
+        constexpr std::array<unsigned, 5> exchange_targets {19, 21, 22, 23, 25};
+        require(step == Rational(".10") && tp == Rational(".025") && grid_depth_pct == 50 &&
+            std::binary_search(exchange_targets.begin(), exchange_targets.end(), exchange_tp_half_percent) &&
+            global_tp_half_percent == 15 && mature.is_object() && mature.size() == 2 &&
+            days.is_number_unsigned() && (age == 0 || age == 150 || age == 180) &&
+            read_number(mature.at("tp_pct")) == Rational("7.375") &&
+            row.at("stale_first_buy_age_days") == 70 &&
+            (depth_pct == Rational(15) || depth_pct == Rational("15.75") || depth_pct == Rational(16)) &&
+            row.at("stale_first_buy_only_first_entry_v1") == true &&
+            read_number(row.at("stale_initial_position_tp_pct")) == Rational(4) &&
+            row.at("first_coin_tp_unlock_v1") == true && row.at("first_coin_tp_unlock_age_days") == 30 &&
+            row.at("first_coin_tp_sample_age_at_entry") == true && row.at("slow_third_buy_cap_v1") == true &&
+            row.at("slow_third_buy_days") == 6 &&
+            (!has_pause || (row.at("slow_third_buy_pause_days").is_number_unsigned() &&
+                row.at("slow_third_buy_pause_days") == 21)) &&
+            row.size() == 16U + has_pause + row.contains("portfolio_selection_v1"),
+            "unsupported frozen LIMIT control profile");
+        selection_control = true;
+        mature_global_after_days = static_cast<std::int64_t>(age);
+        third_buy_pause_days = has_pause ? 21 : 0;
+        stale_entry_depth_quarters = depth_pct == Rational(15) ? 60U : depth_pct == Rational("15.75") ? 63U : 64U;
+        stale_first_factor = Rational(400 - static_cast<std::int64_t>(stale_entry_depth_quarters)) / Rational(400);
+    }
     void next_buy(Pair& pair, const Source& source, const Rational& preceding) {
         const auto& rules = source.rules;
-        const auto* prepared = grid_index < 20 ? source.grid_products[grid_index] : nullptr;
+        const auto selected_step = selected_cycle_step(pair);
+        const auto index = selected_step ? selected_step * 2 - 1 : grid_index;
+        const auto* prepared = index < 20 ? source.grid_products[index] : nullptr;
+        const auto& levels = selected_step ? selection_factors->at(selected_step - 1) : *factors;
+        pair.balance_order_dirty = true;
         pair.buy = Rational(); pair.buy_bits = 0;
         for (;;) {
             ++pair.level;
             require(pair.level <= 184, "geometric bound exceeded");
             require(factors != nullptr, "missing precomputed geometric multipliers");
-            const auto& factor = factors->at(pair.level);
+            const auto& factor = levels.at(pair.level);
             auto computed = prepared ? grid_level(*prepared, pair.anchor, pair.level, grid_cache_enabled,
                 grid_cache_hits, grid_cache_misses, grid_cache_bypasses) :
                 std::pair<Rational, std::uint32_t>{rules.significant ? rules.round(pair.anchor * factor) :
                     units::rounded_product(pair.anchor, factor, rules.price_tick), 0};
             const auto& price = computed.first;
             if (price.sign() <= 0 || price < pair.floor) return;
-            if (price == preceding) continue;
+            if (price == preceding || (selected_step && price > preceding)) continue;
             require(price < preceding, "non-descending BUY price");
-            pair.buy_bits = prepared ? computed.second : buy_cutoff(price); pair.buy = std::move(computed.first); return;
+            pair.buy_bits = prepared ? computed.second : buy_cutoff(price); pair.buy = std::move(computed.first);
+            if (!selection_level_fits(pair, source, pair.buy)) {
+                pair_decision(static_cast<std::size_t>(&pair - pairs.data()), PairDecision::LimitRefused);
+                pair.buy = Rational(); pair.buy_bits = 0;
+            }
+            return;
         }
     }
     void fill(Pair& pair, const Source& source, std::int64_t timestamp, bool is_buy,
@@ -1081,42 +1369,94 @@ struct Configuration {
             require(++traced <= trace_limit, "validation trade trace limit exceeded");
             pending_trades.push_back(J::parse(trade_buffer.begin() + SHA256_DIGEST_LENGTH, trade_buffer.end()));
         }
+        if (trade_trace) pending_series.push_back({{"kind", "trade_v1"},
+            {"trade", J::parse(trade_buffer.begin() + SHA256_DIGEST_LENGTH, trade_buffer.end())}});
+        if (balance_enabled) balances[0].dirty = balances[source.venue_index + 1].dirty = true;
         pair.metrics.fees += fee_units;
         if (is_buy) {
             if (performance_enabled) performance_spent_mask |= 1U << source.venue_index;
             if (pair.quantity.sign() == 0) {
                 pair.entry_ms = timestamp;
-                if (require_current_quotes) { ++open_positions; ++venue_open_positions[source.venue_index]; }
+                mark_selection_position(pair, true);
+                if (require_current_quotes || limit_orders) { ++open_positions; ++venue_open_positions[source.venue_index]; }
             }
+            if (selection_control && pair.profile_buys < 3 && ++pair.profile_buys == 3 &&
+                timestamp / minute_ms - pair.entry_ms / minute_ms >= 6 * 1440)
+                pair.third_buy_ms = timestamp;
             pair.quantity += quantity_lots;
             pair.metrics.spent += cost_units;
             ++pair.metrics.buys;
+            if (pair_monthly_enabled) {
+                auto& peak = pair_months[static_cast<std::size_t>(&pair - pairs.data())].spent_peak;
+                peak = std::max(peak, pair.metrics.spent);
+                change_exposure(pair, cost_units);
+            }
+            if (limit_orders && balance_enabled) balance_buy_event(pair, source, *current_mark, timestamp);
         } else {
+            if (limit_orders) {
+                require(quantity_lots == pair.accepted_sell_lots && quantity_lots == pair.quantity,
+                        "SELL fill exceeds accepted order or position");
+                pair.accepted_sell_lots = Integer();
+            }
             if (performance_enabled) {
                 const auto net = cost_units - pair.metrics.spent - fee_units - pair.metrics.spent / Integer(500);
                 performance[0].closed(net * source.to_total);
                 performance[source.venue_index + 1].closed(net * source.to_venue);
+                if (pair_monthly_enabled) {
+                    auto& pair_month = pair_months[static_cast<std::size_t>(&pair - pairs.data())];
+                    pair_month.rp += net;
+                    if (net.sign() > 0) pair_month.profit += net;
+                    change_exposure(pair, -pair.metrics.spent);
+                }
             }
             pair.metrics.realized += cost_units - pair.metrics.spent;
             pair.metrics.longest = std::max(pair.metrics.longest, timestamp - pair.entry_ms);
-            if (require_current_quotes) {
+            if (require_current_quotes || limit_orders) {
                 require(open_positions > 0 && venue_open_positions[source.venue_index] > 0,
                         "open-position counter underflow");
                 --open_positions; --venue_open_positions[source.venue_index];
             }
             ++pair.metrics.sells; pair.quantity = Integer(); pair.metrics.spent = Integer();
+            mark_selection_position(pair, false);
+            if (limit_orders && balance_enabled) balance_sell_event(pair, source, *current_mark, timestamp);
+            if (selection_control) {
+                if (!exit_scope) pair.coin_tp = true;
+                pair.profile_buys = 0; pair.third_buy_ms = 0; pair.initial_tp = false;
+            }
             if (!exit_scope) {
-                pair.anchor = price; pair.floor = price * floor_factor; pair.level = 0;
-                next_buy(pair, source, price);
+                place_cycle_grid(pair, source, price, timestamp);
+                if (limit_orders && balance_enabled)
+                    balance_order_event(pair, source, *current_mark, timestamp, purchase_permitted(pair, timestamp));
             }
             pair.sell = Rational(); pair.sell_bits = last_float + 1;
         }
     }
+    void place_cycle_grid(Pair& pair, const Source& source, const Rational& anchor, std::int64_t timestamp) {
+        if (!plan_selection_cycle(pair, anchor, false, timestamp)) {
+            pair.buy = Rational(); pair.buy_bits = 0; pair.reseed = true; pair.balance_order_dirty = true;
+            return;
+        }
+        pair.anchor = anchor; pair.floor = anchor * floor_factor; pair.level = 0;
+        if (selection_control) pair.anchor_ms = timestamp;
+        next_buy(pair, source, anchor);
+    }
     void point(std::size_t source_index, const Source& source, std::uint32_t bits,
                const Integer& coefficient, std::int64_t timestamp) {
         auto& pair = pairs[source_index];
+        const bool allowed = purchase_permitted(pair, timestamp) && (!selection_k ||
+            !pair.quantity.sign() || timestamp > allocation(pair).enabled_ms);
+        if (selection_control && allowed && !pair.quantity.sign() && !pair.entry_ms && pair.level == 1 &&
+            pair.buy_bits && bits <= pair.buy_bits && timestamp / minute_ms - pair.anchor_ms / minute_ms >= 70 * 1440) {
+            const auto deep = source.rules.round(pair.anchor * stale_first_factor);
+            require(deep <= pair.buy, "old BUY grid replacement moved the limit up");
+            if (deep.sign() <= 0 || deep < pair.floor) {
+                pair.buy = Rational(); pair.buy_bits = 0; pair.balance_order_dirty = true;
+            } else if (selection_level_fits(pair, source, deep)) {
+                pair.buy = deep; pair.buy_bits = buy_cutoff(deep); pair.balance_order_dirty = true;
+            }
+        }
         // Most flat observations need only time metadata. This does not skip a crossing.
-        const bool may_trade = !pair.started || pair.reseed || (pair.buy_bits != 0 && bits <= pair.buy_bits) ||
+        const bool may_trade = (allowed && (!pair.started || pair.reseed || (pair.buy_bits != 0 && bits <= pair.buy_bits))) ||
             (pair.quantity.sign() > 0 && bits >= pair.sell_bits);
         if (!may_trade && pair.last_bits == bits) {
             pair.last_ms = timestamp;
@@ -1130,14 +1470,15 @@ struct Configuration {
             return;
         }
         if (!may_trade) {
+            if (limit_orders && pair.quantity != pair.accepted_sell_lots) pair.balance_order_dirty = true;
             const bool rising = bits > pair.last_bits;
             auto value = pair.quantity * coefficient;
             const auto change = value - pair.metrics.value;
             pair.metrics.value = std::move(value); pair.last_bits = bits; pair.last_ms = timestamp;
             pair.metrics.longest = std::max(pair.metrics.longest, timestamp - pair.entry_ms);
             pair.metrics.observe_price(timestamp, rising);
-            total.value += change * source.to_total;
-            auto& venue = venues[source.venue_index]; venue.value += change * source.to_venue;
+            auto& venue = venues[source.venue_index];
+            source.add_mark_change(change, total.value, venue.value);
             total.longest = std::max(total.longest, pair.metrics.longest);
             venue.longest = std::max(venue.longest, pair.metrics.longest);
             return;
@@ -1147,22 +1488,48 @@ struct Configuration {
         const auto before_realized = may_trade ? pair.metrics.realized : Integer();
         const auto before_fees = may_trade ? pair.metrics.fees : Integer();
         const auto before_buys = pair.metrics.buys, before_sells = pair.metrics.sells;
-        if (!pair.started || pair.reseed) {
-            const auto price = Float32Price{bits}.exact();
+        if (limit_orders && balance_enabled) balance_before_point(pair, source, coefficient, timestamp);
+        const auto set_sell_after_buy = [&] {
+            pair.sell = source.rules.round(source.money_scale.decode(pair.metrics.spent) / pair.exact_quantity() *
+                (pair.initial_tp ? Rational("1.04") : tp_factor), true);
+            pair.sell_bits = sell_cutoff(pair.sell);
+            if (limit_orders) accept_individual_sell(pair, source, coefficient, timestamp);
+        };
+        if (allowed && (!pair.started || pair.reseed)) {
+            const bool seed = !selection_control;
+            const auto observed = Float32Price{bits}.exact();
+            const auto price = seed ? seed_limit_price(source, observed) : observed;
+            if (price.sign() <= 0 || !plan_selection_cycle(pair, price, seed, timestamp, bits)) {
+                pair.last_ms = timestamp; pair.last_bits = bits;
+                if (limit_orders && balance_enabled) balance_after_point();
+                return;
+            }
+            const auto seed_cost = seed_coefficient(source, price, coefficient);
             pair.started = true; pair.reseed = false; pair.level = 0; pair.anchor = price; pair.floor = price * floor_factor;
-            fill(pair, source, timestamp, true, price, source.rules.minimum(coefficient, source.minimum_cost_units), coefficient);
+            if (selection_control) pair.anchor_ms = timestamp;
+            if (seed) {
+                const auto seed_lots = source.rules.minimum(seed_cost, source.minimum_cost_units);
+                if (limit_orders && balance_enabled) balance_seed_order(pair, source, seed_lots * seed_cost, coefficient, timestamp);
+                fill(pair, source, timestamp, true, price, seed_lots, seed_cost);
+                if (limit_orders) set_sell_after_buy();
+            }
             next_buy(pair, source, price);
+            if (limit_orders && balance_enabled)
+                balance_order_event(pair, source, coefficient, timestamp, purchase_permitted(pair, timestamp));
         }
-        while (pair.buy_bits != 0 && bits <= pair.buy_bits) {
+        while (allowed && purchase_permitted(pair, timestamp) && pair.buy_bits != 0 && bits <= pair.buy_bits) {
             const auto executed = pair.buy;
             const auto cost_per_lot = source.money_scale.encode(executed * source.rules.amount_tick);
+            if (selection_control && !pair.entry_ms && pair.level == 1 &&
+                timestamp / minute_ms - pair.anchor_ms / minute_ms >= 70 * 1440)
+                pair.initial_tp = executed < source.rules.round(pair.anchor * selection_levels(selected_cycle_step(pair)).at(1));
             fill(pair, source, timestamp, true, executed, source.rules.minimum(cost_per_lot, source.minimum_cost_units), cost_per_lot);
+            if (limit_orders) set_sell_after_buy();
             next_buy(pair, source, executed);
+            if (limit_orders && balance_enabled)
+                balance_order_event(pair, source, coefficient, timestamp, purchase_permitted(pair, timestamp));
         }
-        if (pair.metrics.buys != before_buys) {
-            pair.sell = source.rules.round(source.money_scale.decode(pair.metrics.spent) / pair.exact_quantity() * tp_factor, true);
-            pair.sell_bits = sell_cutoff(pair.sell);
-        }
+        if (!limit_orders && pair.metrics.buys != before_buys) set_sell_after_buy();
         if (pair.quantity.sign() > 0 && bits >= pair.sell_bits) {
             const auto cost_per_lot = source.money_scale.encode(pair.sell * source.rules.amount_tick);
             fill(pair, source, timestamp, false, pair.sell, pair.quantity, cost_per_lot);
@@ -1192,14 +1559,17 @@ struct Configuration {
         if (traded && aggregate_reporting) {
             global_cycle.invalidate(); venue_cycles[source.venue_index].invalidate();
         }
+        if (limit_orders && balance_enabled) balance_after_point();
     }
     void flush_chart(std::size_t index) {
         if (!chart_enabled || !charts[index].active) return;
         auto item = charts[index].save(); item["config_id"] = id; item["scope_index"] = index;
         pending_series.push_back(std::move(item)); charts[index].active = false;
-        require(pending_series.size() <= 2001 * charts.size(), "chart output bound exceeded");
+        require(pending_series.size() <= (balance_hourly ? 2001U + 3U * 4096U : 2001U) * charts.size(),
+                "chart output bound exceeded");
     }
     void chart(std::size_t index, const Metrics& metrics, std::int64_t timestamp, const Integer& pnl) {
+        if (balance_enabled) observe_balance(index, metrics, timestamp, pnl);
         if (!chart_enabled) return;
         if (detail_enabled && index < performance.size()) performance[index].observe_drawdown(metrics, timestamp);
         const auto bin = (timestamp - chart_origin) / chart_width;
@@ -1233,7 +1603,22 @@ struct Configuration {
             if (first || drawdown > c.max_dd) { c.max_dd = drawdown; c.dd_max_ms = timestamp; c.orders[7] = order; }
         }
     }
+    void prepare_limit_reentry(Pair& pair, const Source& source, const Rational* sale, std::int64_t timestamp) {
+        if (selection_control) {
+            if (sale) { pair.reseed = false; place_cycle_grid(pair, source, *sale, timestamp); }
+            return;
+        }
+        pair.reseed = true; pair.buy = Rational(); pair.sell = Rational();
+        pair.buy_bits = 0; pair.sell_bits = last_float + 1; pair.balance_order_dirty = true;
+    }
+    void sync_limit_reentry(Pair& pair, const Source& source, std::int64_t timestamp) {
+        pair.balance_order_dirty = true;
+        if (pair.last_bits != 0)
+            balance_order_event(pair, source, (*source.price_coefficient)(pair.last_bits), timestamp,
+                purchase_permitted(pair, timestamp));
+    }
     void close_scope(const std::vector<Source>& sources, std::int64_t timestamp, std::size_t venue_index) {
+        if (limit_orders) { start_limit_scope(sources, timestamp, venue_index); return; }
         const bool global = venue_index == venues.size();
         const auto [begin, end] = global ? std::pair<std::size_t, std::size_t>{0, pairs.size()} : venue_pair_ranges[venue_index];
         for (auto i = begin; i < end; ++i) {
@@ -1264,6 +1649,10 @@ struct Configuration {
             pair.reseed = true; pair.buy = Rational(); pair.sell = Rational();
             pair.buy_bits = 0; pair.sell_bits = last_float + 1;
         }
+        if (balance_enabled) for (auto i = begin; i < end; ++i) {
+            pairs[i].balance_order_dirty = true;
+            balance_sync_order(pairs[i], sources[i]);
+        }
         if (global) {
             global_cycle.reset(total, timestamp);
             for (std::size_t i = 0; i < venues.size(); ++i) venue_cycles[i].reset(venues[i], timestamp);
@@ -1272,7 +1661,16 @@ struct Configuration {
     J cycle_report() const {
         J venue_states = J::array();
         for (std::size_t i = 0; i < venues.size(); ++i) venue_states.push_back(venue_cycles[i].report(venues[i]));
-        return {{"global", global_cycle.report(total)}, {"venues", std::move(venue_states)}};
+        auto global_state = global_cycle.report(total);
+        if (limit_orders) {
+            global_state["exiting"] = global_cycle.exiting;
+            global_state["open_positions"] = open_positions;
+            for (std::size_t i = 0; i < venues.size(); ++i) {
+                venue_states[i]["exiting"] = venue_cycles[i].exiting;
+                venue_states[i]["open_positions"] = venue_open_positions[i];
+            }
+        }
+        return {{"global", std::move(global_state)}, {"venues", std::move(venue_states)}};
     }
     void advance_performance(std::int64_t timestamp) {
         if (!performance_enabled || timestamp < next_performance_month) return;
@@ -1287,23 +1685,46 @@ struct Configuration {
             auto row = performance[i + 1].report(std::min(end, venue_performance_ends[i]), venues[i]);
             row["venue"] = venue_names[i]; scoped.push_back(std::move(row));
         }
-        return {{"schema", "grid-monthly-performance-v1"}, {"total", performance[0].report(end, total)}, {"venues", std::move(scoped)}};
+        return {{"schema", "grid-monthly-performance-v2"}, {"total", performance[0].report(end, total)}, {"venues", std::move(scoped)}};
     }
     J performance_save() const {
         J rows = J::array(); for (const auto& scope : performance) rows.push_back(scope.save()); return rows;
     }
-    void process(const Block& block, const std::vector<Source>& sources) {
+    void process(const Block& block, const std::vector<Source>& sources,
+                 const std::vector<SelectionBoundary>& selection_boundary) {
         const auto began = Clock::now();
+        std::size_t selection_cursor = 0;
         for (std::size_t group = 0; group + 1 < block.group_offsets.size(); ++group) {
             const auto begin = block.group_offsets[group], end = block.group_offsets[group + 1];
+            if (pair_monthly_enabled && block.records[begin].timestamp >= next_pair_month)
+                advance_pair_months(block.records[begin].timestamp);
+            if (selection_k && selection_cursor < selection_boundary.size() &&
+                    selection_boundary[selection_cursor].group == group) {
+                update_selection(block.records[begin].timestamp, selection_boundary[selection_cursor].hour.get());
+                ++selection_cursor;
+            }
             for (unsigned phase = 0; phase < 4; ++phase) {
                 const auto timestamp = block.records[begin].timestamp + static_cast<std::int64_t>(phase) * 1000;
+                const auto price_phase = low_before_high && (phase == 1 || phase == 2) ? 3 - phase : phase;
                 advance_performance(timestamp);
                 performance_spent_mask = 0;
+                const auto fills_before = selection_k ? total.buys + total.sells : 0;
                 std::size_t quoted_open_positions = 0;
                 std::array<std::size_t, 7> venue_quoted_open_positions {};
+                if (limit_orders && balance_hourly) balance_phase_marks(block, begin, end, price_phase, timestamp);
                 for (auto row = begin; row < end; ++row) {
-                    const auto& r = block.records[row]; point(r.source, sources[r.source], r.prices[phase], r.coefficients[phase], timestamp);
+                    const auto& r = block.records[row];
+                    if (limit_orders && balance_hourly) balance_consume_mark(r.source, sources[r.source]);
+                    if (!limit_orders || !process_limit_point(r.source, sources[r.source], r.prices[price_phase],
+                                                              r.coefficients[price_phase], timestamp))
+                        point(r.source, sources[r.source], r.prices[price_phase], r.coefficients[price_phase], timestamp);
+                    if (balance_enabled) {
+                        auto& pair = pairs[r.source];
+                        if (pair.balance_order_dirty) balance_sync_order(pair, sources[r.source], purchase_permitted(pair, timestamp));
+                        else if (selection_control && pair.balance_buy_permitted != purchase_permitted(pair, timestamp) &&
+                                 !scope_is_exiting(sources[r.source].venue_index))
+                            balance_sync_order(pair, sources[r.source], purchase_permitted(pair, timestamp));
+                    }
                     // Count during the existing event walk, after ordinary
                     // trades. EOF positions remain in open_positions but
                     // cannot manufacture a fresh quote from their retained mark.
@@ -1326,23 +1747,32 @@ struct Configuration {
                 }
                 if (!aggregate_reporting) {
                     for (std::size_t venue = 0; venue < venues.size(); ++venue) {
-                        if (!chart_enabled && (block.group_venue_masks[group] & (1U << venue)) == 0) continue;
+                        if (!chart_enabled && (block.group_venue_masks[group] & (1U << venue)) == 0) {
+                            if (balance_hourly) observe_balance(venue + 1, venues[venue], timestamp, venues[venue].pnl());
+                            continue;
+                        }
                         const auto venue_pnl = venues[venue].pnl();
                         venues[venue].observe(timestamp, venue_pnl); chart(venue + 1, venues[venue], timestamp, venue_pnl);
                     }
+                    if (exposure_dirty_venues) observe_exposure(timestamp);
                     continue;
                 }
                 bool global_exit = false;
                 std::array<bool, 7> venue_exits {};
-                global_cycle.observe(total, timestamp, global_tp_half_percent);
+                const auto cycle_start = global_cycle.last_exit_ms ? global_cycle.last_exit_ms : chart_origin;
+                global_cycle.observe(total, timestamp, global_tp_half_percent,
+                    selection_control && timestamp / minute_ms - cycle_start / minute_ms >= mature_global_after_days * 1440);
                 global_exit = (!require_current_quotes || quoted_open_positions == open_positions) &&
                     global_cycle.triggered(total, total_pnl, global_tp_half_percent);
                 for (std::size_t venue = 0; venue < venues.size(); ++venue) {
-                    if (!chart_enabled && (block.group_venue_masks[group] & (1U << venue)) == 0) continue;
+                    if (!chart_enabled && (block.group_venue_masks[group] & (1U << venue)) == 0) {
+                        if (balance_hourly) observe_balance(venue + 1, venues[venue], timestamp, venues[venue].pnl());
+                        continue;
+                    }
                     const auto venue_pnl = venues[venue].pnl();
                     venues[venue].observe(timestamp, venue_pnl); chart(venue + 1, venues[venue], timestamp, venue_pnl);
                     venue_cycles[venue].observe(venues[venue], timestamp, exchange_tp_half_percent);
-                    if (!global_exit && (!require_current_quotes ||
+                    if (!global_exit && (!limit_orders || !scope_is_exiting(venue)) && (!require_current_quotes ||
                             venue_quoted_open_positions[venue] == venue_open_positions[venue]))
                         venue_exits[venue] = venue_cycles[venue].triggered(venues[venue], venue_pnl, exchange_tp_half_percent);
                 }
@@ -1351,6 +1781,9 @@ struct Configuration {
                 else for (std::size_t venue = 0; venue < venues.size(); ++venue) if (venue_exits[venue]) {
                     close_scope(sources, timestamp, venue); exited = true;
                 }
+                if (limit_orders) finish_ready_limit_scopes(sources, timestamp);
+                if (selection_k && total.buys + total.sells != fills_before) observe_selection(timestamp, true);
+                if (exposure_dirty_venues) observe_exposure(timestamp);
                 if (exited) {
                     const auto after_total_pnl = total.pnl();
                     total.observe(timestamp, after_total_pnl); chart(0, total, timestamp, after_total_pnl);
@@ -1377,9 +1810,17 @@ struct Configuration {
         J result {{"id", id}, {"pairs", std::move(positions)}, {"total", total.save()},
             {"venues", std::move(venue_states)}, {"charts", std::move(chart_states)},
             {"trade_hash", hex(digest.data(), digest.size())}, {"traced", traced}};
+        if (balance_enabled) result["balances"] = balance_save();
         if (aggregate_reporting) result["aggregate_cycles"] = cycle_report();
         if (performance_enabled) result["performance"] = performance_save();
+        if (pair_monthly_enabled) {
+            J rows = J::array();
+            for (const auto& state : pair_months) rows.push_back(state.save(selection_k != 0));
+            result["pair_monthly"] = J::array({pair_month_start, pair_month_ordinal, std::move(rows)});
+            result["exposure"] = exposure_checkpoint();
+        }
         if (explicit_grid_depth) result["grid_depth_pct"] = number(Rational(grid_depth_pct));
+        if (selection_k) result["selection"] = selection_snapshot();
         return result;
     }
     void restore(const J& j) {
@@ -1392,7 +1833,7 @@ struct Configuration {
         // Derived counters are rebuilt from exact restored inventory, never
         // accepted as a second checkpoint authority for position ownership.
         open_positions = 0; venue_open_positions.fill(0);
-        if (require_current_quotes) for (const auto& pair : pairs) if (pair.quantity.sign() > 0) {
+        if (require_current_quotes || limit_orders) for (const auto& pair : pairs) if (pair.quantity.sign() > 0) {
             ++open_positions; ++venue_open_positions[pair.source->venue_index];
         }
         total.restore(j.at("total"));
@@ -1404,6 +1845,12 @@ struct Configuration {
             global_cycle.restore(cycles.at("global"), total, global_tp_half_percent);
             for (std::size_t i = 0; i < venues.size(); ++i)
                 venue_cycles[i].restore(cycles.at("venues").at(i), venues[i], exchange_tp_half_percent);
+            if (limit_orders) {
+                require(cycles.at("global").at("open_positions") == open_positions, "checkpoint global exposure count mismatch");
+                for (std::size_t i = 0; i < venues.size(); ++i)
+                    require(cycles.at("venues").at(i).at("open_positions") == venue_open_positions[i],
+                            "checkpoint venue exposure count mismatch");
+            }
         }
         if (performance_enabled) {
             require(j.at("performance").size() == performance.size(), "checkpoint performance scope mismatch");
@@ -1418,6 +1865,16 @@ struct Configuration {
                         performance[i + 1].current.start_ms <= venue_performance_ends[i] &&
                         (require_current_quotes || performance[i + 1].next_month == next_performance_month),
                         "checkpoint venue calendar mismatch");
+        }
+        if (balance_enabled) restore_balances(j.at("balances"));
+        if (selection_k) restore_selection(j.at("selection"));
+        require(j.contains("pair_monthly") == pair_monthly_enabled, "pair-month checkpoint option mismatch");
+        if (pair_monthly_enabled) {
+            restore_pair_months(j.at("pair_monthly"));
+            restore_exposure(j.at("exposure"));
+            if (selection_k) for (std::size_t i = 0; i < pairs.size(); ++i)
+                require((pair_months[i].allowed_since >= 0) == allocations[i].allowed,
+                        "pair-month checkpoint eligibility mismatch");
         }
         digest = parse_digest(j.at("trade_hash")); traced = j.at("traced");
     }
@@ -1599,6 +2056,43 @@ class Workers {
     std::exception_ptr error_;
     Clock::time_point submitted_;
     WorkerTiming last_timing_, strategy_timing_;
+    const Configuration* selection_schema_ = nullptr;
+    bool prepare_selection_ = false, protected_score_ = false, sqrt_weight_ = false, rounded_anchor_ = false;
+    std::shared_ptr<const SelectionHour> latest_selection_hour_;
+    std::vector<SelectionBoundary> selection_boundaries_;
+    double selection_feature_seconds_ = 0;
+
+    void prepare_selection_hours(const Block& block) {
+        selection_boundaries_.clear();
+        if (!selection_schema_) return;
+        const auto began = Clock::now();
+        std::int64_t previous = -1;
+        for (std::size_t group = 0; group + 1 < block.group_offsets.size(); ++group) {
+            const auto timestamp = block.records[block.group_offsets[group]].timestamp;
+            const auto hour = timestamp - timestamp % selection::feature_hour_ms;
+            if (hour == previous) continue;
+            previous = hour;
+            if (prepare_selection_ && (!latest_selection_hour_ || latest_selection_hour_->timestamp != hour)) {
+                auto frame = std::make_shared<SelectionHour>();
+                frame->timestamp = hour;
+                frame->observations.reserve(sources_.size());
+                for (std::size_t i = 0; i < sources_.size(); ++i) {
+                    auto& row = frame->observations.emplace_back();
+                    row.feature = selection_schema_->selection_features->lookup(selection_schema_->allocations[i].feature, hour);
+                    const auto& f = row.feature;
+                    if ((f.flags & (selection::anchor_valid | selection::sigma_valid)) !=
+                            (selection::anchor_valid | selection::sigma_valid) || !f.E || !f.P) continue;
+                    row.raw_anchor = Float32Price{f.anchor_bits}.exact();
+                    if (rounded_anchor_) row.rounded_anchor = sources_[i].rules.round(row.raw_anchor);
+                    if (protected_score_) row.protected_score = selection_protected_score(f);
+                    if (sqrt_weight_) row.sqrt_weight = selection_sqrt_weight(static_cast<std::int64_t>(f.E) * f.P);
+                }
+                latest_selection_hour_ = std::move(frame);
+            }
+            selection_boundaries_.push_back({group, latest_selection_hour_});
+        }
+        selection_feature_seconds_ += std::chrono::duration<double>(Clock::now() - began).count();
+    }
 
     static double cpu_seconds() {
         struct rusage usage {};
@@ -1626,6 +2120,13 @@ public:
             bool dynamic = true)
       : configurations_(configurations), sources_(sources), completion_seconds_(count), dynamic_(dynamic) {
         require(count > 0 && count <= 64, "research worker count outside 1..64");
+        for (const auto& config : configurations_) if (config.selection_k) {
+            selection_schema_ = &config;
+            prepare_selection_ = prepare_selection_ || config.selection_optimizations;
+            protected_score_ = protected_score_ || config.selection_score == "protected";
+            sqrt_weight_ = sqrt_weight_ || config.selection_weight == "sqrt";
+            rounded_anchor_ = rounded_anchor_ || !config.selection_control;
+        }
         threads_.reserve(count);
         try {
             for (unsigned worker = 0; worker < count; ++worker) threads_.emplace_back([this, worker, count] {
@@ -1682,6 +2183,7 @@ public:
     [[nodiscard]] std::size_t size() const noexcept { return threads_.size(); }
     [[nodiscard]] WorkerTiming last_timing() const { std::lock_guard lock(mutex_); return last_timing_; }
     [[nodiscard]] WorkerTiming strategy_timing() const { std::lock_guard lock(mutex_); return strategy_timing_; }
+    [[nodiscard]] double selection_feature_seconds() const { return selection_feature_seconds_; }
     void submit(const Block& block) {
         { std::lock_guard lock(mutex_); require(active_ == 0 && !stopping_, "worker job overlap"); }
         std::vector<std::size_t> order(configurations_.size());
@@ -1689,7 +2191,10 @@ public:
         if (dynamic_) std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
             return configurations_[a].last_worker_seconds > configurations_[b].last_worker_seconds;
         });
-        dispatch(std::move(order), [this, &block](std::size_t i) { configurations_[i].process(block, sources_); }, dynamic_, true);
+        prepare_selection_hours(block);
+        dispatch(std::move(order), [this, &block](std::size_t i) {
+            configurations_[i].process(block, sources_, selection_boundaries_);
+        }, dynamic_, true);
     }
     void submit_jobs(std::size_t count, std::function<void(std::size_t)> job,
                      std::function<void(std::exception_ptr)> on_failure = {}) {
@@ -1755,7 +2260,9 @@ std::string executable_hash() {
 std::string scientific_hash(J plan) {
     for (const auto* key : {"output_dir", "threads", "block_bytes", "checkpoint_seconds", "resume", "stop_after_blocks",
                             "runtime_limits", "duration_seconds", "scheduler", "max_timestamp_groups",
-                            "reader_buffer_records", "audit_threads", "progress_interval_ms", "keep_results", "summary_stdout", "trade_render_cache", "grid_level_cache"}) plan.erase(key);
+                            "reader_buffer_records", "audit_threads", "progress_interval_ms", "keep_results", "summary_stdout", "trade_render_cache", "grid_level_cache",
+                            "selection_optimizations", "selection_profile", "tmpfs_frame_staging_v1"}) plan.erase(key);
+    if (plan.contains("selection_features")) plan.at("selection_features").erase("path");
     return sha(plan.dump());
 }
 } // namespace
@@ -1857,14 +2364,27 @@ void stream_configuration(const Configuration& config, const std::function<void(
     };
     append("{");
     if (config.aggregate_reporting) { append("\"aggregate_cycles\":"); item(config.cycle_report()); append(","); }
+    if (config.balance_enabled) { append("\"balances\":"); config.stream_balance_checkpoint(append); append(","); }
     append("\"charts\":[");
     for (std::size_t i = 0; i < config.charts.size(); ++i) { if (i) append(","); item(config.charts[i].save()); }
     append("]");
+    if (config.pair_monthly_enabled) { append(",\"exposure\":"); item(config.exposure_checkpoint()); }
     if (config.explicit_grid_depth) { append(",\"grid_depth_pct\":"); item(number(Rational(config.grid_depth_pct))); }
-    append(",\"id\":"); item(config.id); append(",\"pairs\":[");
+    append(",\"id\":"); item(config.id);
+    if (config.pair_monthly_enabled) {
+        append(",\"pair_monthly\":[");
+        item(config.pair_month_start); append(","); item(config.pair_month_ordinal); append(",[");
+        for (std::size_t i = 0; i < config.pair_months.size(); ++i) {
+            if (i) append(",");
+            item(config.pair_months[i].save(config.selection_k != 0));
+        }
+        append("]]");
+    }
+    append(",\"pairs\":[");
     for (std::size_t i = 0; i < config.pairs.size(); ++i) { if (i) append(","); item(config.pairs[i].save()); }
     append("]");
     if (config.performance_enabled) { append(",\"performance\":"); item(config.performance_save()); }
+    if (config.selection_k) { append(",\"selection\":"); item(config.selection_snapshot()); }
     append(",\"total\":"); item(config.total.save());
     append(",\"traced\":"); item(config.traced);
     append(",\"trade_hash\":"); item(hex(config.digest.data(), config.digest.size()));
@@ -1981,6 +2501,11 @@ CheckpointTiming append_pending(std::vector<Configuration>& configurations, int 
     const auto seconds = [](Clock::time_point began) { return std::chrono::duration<double>(Clock::now() - began).count(); };
     if (have_series) timing.add(parallel_stream(configurations.size(), workers, [&](std::size_t index, const ChunkSink& append) {
         for (auto& row : configurations[index].pending_series) {
+            const auto kind = row.value("kind", "");
+            if (kind == "selection_decision_v1" || kind == "trade_v1") {
+                append(framed_msgpack(row));
+                continue;
+            }
             const auto scope = row.at("scope_index").get<std::size_t>();
             if (scope == 0) row["scope"] = "all";
             else if (scope <= venues.size()) row["scope"] = "venue:" + venues.at(scope - 1);
@@ -1989,9 +2514,17 @@ CheckpointTiming append_pending(std::vector<Configuration>& configurations, int 
                 require(scope == venues.size() + 1 && config.chart_pair_index < config.pairs.size(), "invalid pair chart scope");
                 row["scope"] = "pair:" + config.pairs[config.chart_pair_index].source->id;
             }
-            const auto encoded = configurations[index].detail_enabled ? framed_msgpack(row) : row.dump() + "\n";
-            require(encoded.size() <= 8U * 1024U * 1024U, "series row exceeds serialization bound");
-            append(encoded);
+            // A gap carries one state across any number of empty UTC hours.
+            // Expand at the bounded output sink, rather than in worker memory.
+            const auto repeats = row.value("repeat_hours", std::int64_t{1});
+            if (row.contains("repeat_hours")) row.erase("repeat_hours");
+            for (std::int64_t i = 0; i < repeats; ++i) {
+                if (i) row["hour_ms"] = row.at("hour_ms").get<std::int64_t>() + 3600000;
+                const auto encoded = (configurations[index].detail_enabled || configurations[index].balance_hourly) ?
+                    framed_msgpack(row) : row.dump() + "\n";
+                require(encoded.size() <= 8U * 1024U * 1024U, "series row exceeds serialization bound");
+                append(encoded);
+            }
         }
     }, [&](std::string_view chunk) {
         const auto began = Clock::now(); write_all(series, chunk); if (series_hash) series_hash->add(chunk);
@@ -2252,6 +2785,8 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
     const auto mode = plan.at("mode").get<std::string>();
     require(std::set<std::string>{"validation", "calibration", "rehearsal", "full", "endurance", "matrix_batch"}.contains(mode), "invalid research mode");
     const bool aggregate_matrix = plan.value("matrix_kind", std::string()) == "aggregate_tp_v1";
+    const auto execution_model = plan.value("execution_model", std::string("legacy"));
+    require(execution_model == "legacy" || execution_model == "limit_orders_v1", "unsupported execution model");
     const auto statistics_mode = plan.value("statistics_mode", std::string("none"));
     require(statistics_mode == "none" || (aggregate_matrix && statistics_mode == "monthly_v1"), "unsupported research statistics mode");
     require(!plan.contains("matrix_kind") || aggregate_matrix, "unsupported research matrix kind");
@@ -2287,6 +2822,7 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
     const bool full = mode == "full", whole_history = full || matrix_batch;
     const bool validation = mode == "validation", resume = plan.value("resume", false);
     const bool tracing = plan.value("trace", false);
+    const bool trade_trace = plan.value("trade_trace_v1", false);
     const auto duration = plan.value("duration_seconds", 0U);
     const auto stop_after = plan.value("stop_after_blocks", std::uint64_t{0});
     require(!tracing || validation, "trade trace is validation-only");
@@ -2308,8 +2844,25 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
     require(!plan.contains("chart_pair_source_id") || (validation && chart_mode == "eager"), "pair chart requires eager validation replay");
     require(source_buffer_records >= 256 && source_buffer_records <= 65536 && audit_threads >= 1 && audit_threads <= 32 &&
             progress_interval_ms >= 100 && progress_interval_ms <= 10000, "invalid research reader, audit or progress bound");
+    const auto balance_mode = plan.value("balance_statistics", std::string("none"));
+    const bool pair_monthly = plan.value("pair_monthly_v1", false);
+    require(!pair_monthly || (statistics_mode == "monthly_v1" && balance_mode != "none" &&
+            execution_model == "limit_orders_v1" &&
+            plan.value("result_output", std::string("json")) == "framed_msgpack_v1"),
+            "pair-month results require monthly framed LIMIT research with balances");
+    const bool balance_hourly = balance_mode == "hourly";
+    require(balance_mode == "none" || (statistics_mode == "monthly_v1" &&
+            (balance_mode == "summary" || (balance_hourly && plan.at("configurations").size() == 1))),
+            "balance statistics require monthly research; hourly replay requires one configuration");
+    const auto intraminute_order = plan.value("intraminute_order_v1", std::string("OHLC"));
+    require(intraminute_order == "OHLC" || intraminute_order == "OLHC", "invalid intraminute order");
+    require(!plan.contains("intraminute_order_v1") || (statistics_mode == "monthly_v1" &&
+            (validation || matrix_batch || mode == "calibration")), "intraminute order requires monthly research");
     const auto checkpoint_seconds = plan.value("checkpoint_seconds", 900U);
     const auto max_groups = plan.value("max_timestamp_groups", 64U);
+    require(!trade_trace || (validation && !tracing && plan.at("configurations").size() == 1 &&
+            execution_model == "limit_orders_v1" && max_groups <= 128),
+            "binary trade trace requires one bounded LIMIT validation trajectory");
     const auto warmup_until = plan.value("warmup_until_ms", std::int64_t{0});
     const auto scheduler = plan.value("scheduler", std::string("static"));
     require(thread_count >= 1 && thread_count <= 64 && chart_bins >= 1 && chart_bins <= 2000 &&
@@ -2358,6 +2911,42 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
     require(latest <= std::numeric_limits<std::int64_t>::max() - minute_ms, "source horizon overflow");
     const auto start = plan.value("start_ms", earliest), end = plan.value("end_ms", latest + minute_ms);
     require(start >= 0 && end > start && end <= max_timestamp_ms + minute_ms, "invalid half-open replay window");
+    const bool selection_control = plan.value("selection_control_v1", false);
+    const bool uses_selection = std::any_of(plan.at("configurations").begin(), plan.at("configurations").end(),
+        [](const J& row) { return row.contains("portfolio_selection_v1"); });
+    const bool selection_optimizations = plan.value("selection_optimizations", true);
+    const bool selection_profile = plan.value("selection_profile", false);
+    const bool selection_decision_trace = plan.value("selection_decision_trace", false);
+    require(!selection_decision_trace || (uses_selection && (balance_hourly || trade_trace) &&
+            plan.at("configurations").size() == 1),
+        "decision trace requires one portfolio selection configuration and binary series");
+    require(!plan.contains("selection_features") || uses_selection, "unused portfolio selection feature cache");
+    require(!(selection_control || uses_selection) || (!whole_history && aggregate_matrix &&
+        execution_model == "limit_orders_v1" && statistics_mode == "monthly_v1" && balance_mode != "none" &&
+        sources.size() <= 256 && plan.at("configurations").size() <= 1024),
+        "portfolio selection requires bounded monthly LIMIT research with balances");
+    std::unique_ptr<selection::FeatureReader> feature_reader;
+    std::unique_ptr<SelectionLadderCache> ladder_cache;
+    std::array<std::vector<Rational>, 10> selection_factors;
+    if (uses_selection) {
+        require(plan.contains("selection_features"), "portfolio selection feature cache is required");
+        const auto& feature = plan.at("selection_features");
+        require(feature.is_object() && feature.size() == 3, "invalid portfolio selection feature descriptor");
+        feature_reader = std::make_unique<selection::FeatureReader>(feature.at("path").get<std::string>(),
+            feature.at("sha256").get<std::string>(), feature.at("plan_sha256").get<std::string>());
+        require(feature_reader->metadata().at("start_ms").get<std::int64_t>() <= start - start % 3600000 &&
+            feature_reader->metadata().at("end_ms").get<std::int64_t>() >= end &&
+            feature_reader->metadata().at("trade_source_ids").size() == sources.size(),
+            "feature cache does not cover the replay window or trade roster");
+        ladder_cache = std::make_unique<SelectionLadderCache>();
+        for (std::size_t i = 0; i < selection_factors.size(); ++i) {
+            auto& levels = selection_factors[i];
+            const auto ratio = Rational(99 - static_cast<std::int64_t>(i)) / Rational(100);
+            levels.reserve(185); levels.emplace_back(1);
+            for (unsigned n = 1; n <= 184; ++n) levels.push_back(levels.back() * ratio);
+            for (const auto& factor : levels) (void)factor.ratio();
+        }
+    }
     const auto chart_width = std::max<std::int64_t>(1, (end - start + static_cast<std::int64_t>(chart_bins) - 1) / chart_bins);
     const auto minimum_state_bytes = static_cast<std::uint64_t>(sources.size()) * plan.at("configurations").size() * sizeof(Pair) +
         static_cast<std::uint64_t>(sources.size()) * source_buffer_records * record_bytes +
@@ -2368,7 +2957,10 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
     std::vector<Configuration> configurations; configurations.reserve(plan.at("configurations").size());
     std::map<std::string, std::vector<Rational>> factor_tables;
     std::map<std::pair<unsigned, std::string>, std::vector<units::PreparedProduct>> product_tables;
-    std::set<std::tuple<std::string, std::string, unsigned, unsigned, unsigned>> matrix;
+    using GridIdentity = std::tuple<std::string, std::string, unsigned, unsigned, unsigned>;
+    using ProfileIdentity = std::tuple<unsigned, std::int64_t, std::int64_t>;
+    using SelectionIdentity = std::tuple<unsigned, std::string, std::string>;
+    std::set<std::tuple<GridIdentity, ProfileIdentity, SelectionIdentity>> matrix;
     std::size_t chart_pair_index = sources.size();
     if (plan.contains("chart_pair_source_id")) {
         for (std::size_t i = 0; i < sources.size(); ++i) if (sources[i].id == plan.at("chart_pair_source_id")) chart_pair_index = i;
@@ -2376,22 +2968,77 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
     }
     for (const auto& row : plan.at("configurations")) {
         configurations.emplace_back(row, sources.size(), venues.size(), tracing, start, end, chart_width, aggregate_matrix);
+        auto& config = configurations.back();
+        config.selection_optimizations = selection_optimizations;
+        config.selection_profile = selection_profile;
+        config.selection_decision_trace = selection_decision_trace;
+        if (selection_control) config.bind_frozen_profile(row);
+        if (row.contains("portfolio_selection_v1")) {
+            const auto& policy = row.at("portfolio_selection_v1");
+            require(policy.is_object() && policy.size() == 3 && policy.at("top_k").is_number_unsigned(),
+                "invalid portfolio selection policy");
+            config.selection_k = policy.at("top_k");
+            config.selection_score = policy.at("score");
+            config.selection_weight = policy.at("weight");
+            require(config.selection_k > 0 && config.selection_k <= 92 &&
+                (config.selection_score == "sigma" || config.selection_score == "protected") &&
+                (config.selection_weight == "fixed" || config.selection_weight == "raw" || config.selection_weight == "sqrt"),
+                "invalid portfolio selection policy value");
+            config.selection_features = feature_reader.get();
+            config.selection_ladder_cache = ladder_cache.get();
+            config.selection_factors = &selection_factors;
+            config.selection_observed = start;
+            std::map<std::string, std::size_t> assets;
+            config.allocations.resize(sources.size());
+            for (std::size_t i = 0; i < sources.size(); ++i) {
+                auto& state = config.allocations[i];
+                require(sources[i].id == sources[i].venue + ":" + sources[i].symbol, "invalid portfolio selection source identity");
+                state.feature = feature_reader->source_index(sources[i].id, sources[i].sha256);
+                const auto& asset = feature_reader->asset_id(state.feature);
+                auto [entry, inserted] = assets.try_emplace(asset, assets.size());
+                state.asset = entry->second;
+                if (inserted) config.selection_assets.push_back(asset);
+            }
+        }
         configurations.back().require_current_quotes = gap_free;
+        configurations.back().limit_orders = execution_model == "limit_orders_v1";
+        configurations.back().trade_trace = trade_trace;
+        if (configurations.back().limit_orders) configurations.back().require_current_quotes = true;
         configurations.back().chart_enabled = chart_mode == "eager";
         configurations.back().performance_enabled = statistics_mode == "monthly_v1";
+        configurations.back().pair_monthly_enabled = pair_monthly;
         configurations.back().detail_enabled = detailed;
+        configurations.back().balance_hourly = balance_hourly;
+        configurations.back().balance_enabled = balance_mode != "none";
+        configurations.back().low_before_high = intraminute_order == "OLHC";
         configurations.back().render_cache_enabled = plan.value("trade_render_cache", true);
         configurations.back().grid_cache_enabled = plan.value("grid_level_cache", true);
         if (chart_pair_index < sources.size()) {
             configurations.back().chart_pair_index = chart_pair_index;
             configurations.back().charts.emplace_back();
         }
-        const auto& config = configurations.back();
-        require(config_ids.insert(config.id).second &&
-                matrix.emplace(number(config.step), number(config.tp), config.exchange_tp_half_percent,
-                    config.global_tp_half_percent, config.grid_depth_pct).second,
+        const bool inserted = matrix.emplace(
+            GridIdentity{number(config.step), number(config.tp), config.exchange_tp_half_percent,
+                config.global_tp_half_percent, config.grid_depth_pct},
+            ProfileIdentity{config.stale_entry_depth_quarters, config.mature_global_after_days,
+                config.third_buy_pause_days},
+            SelectionIdentity{config.selection_k, config.selection_score, config.selection_weight}).second;
+        require(config_ids.insert(config.id).second && inserted,
                 "duplicate research configuration");
     }
+    const auto prepare_grid_products = [&](unsigned step_index, const std::vector<Rational>& factors) {
+        for (auto& source : sources) {
+            if (source.rules.significant || source.grid_products[step_index]) continue;
+            const auto key = std::make_pair(step_index, number(source.rules.price_tick));
+            auto [products, added] = product_tables.try_emplace(key);
+            if (added) {
+                products->second.reserve(factors.size());
+                for (const auto& factor : factors)
+                    products->second.emplace_back(factor, source.rules.price_tick);
+            }
+            source.grid_products[step_index] = &products->second;
+        }
+    };
     for (auto& config : configurations) {
         auto [entry, inserted] = factor_tables.try_emplace(number(config.step));
         if (inserted) {
@@ -2400,22 +3047,17 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
             for (const auto& factor : table) (void)factor.ratio();
         }
         config.factors = &entry->second;
-        if (inserted && aggregate_matrix) for (auto& source : sources) {
-            if (source.rules.significant) continue;
-            const auto key = std::make_pair(config.grid_index, number(source.rules.price_tick));
-            auto [products, added] = product_tables.try_emplace(key);
-            if (added) {
-                products->second.reserve(entry->second.size());
-                for (const auto& factor : entry->second)
-                    products->second.emplace_back(factor, source.rules.price_tick);
-            }
-            source.grid_products[config.grid_index] = &products->second;
-        }
+        if (inserted && aggregate_matrix) prepare_grid_products(config.grid_index, entry->second);
     }
+    if (selection_optimizations && std::any_of(configurations.begin(), configurations.end(), [](const auto& config) {
+        return config.selection_k && config.selection_weight != "fixed";
+    })) for (unsigned i = 0; i < selection_factors.size(); ++i)
+        prepare_grid_products(i * 2 + 1, selection_factors[i]);
     if (full) {
         require(venues.size() == 7 && configurations.size() == 540, "full replay requires all seven venues and 540 configurations");
         for (std::int64_t step = 1; step <= 20; ++step) for (std::int64_t tp = 4; tp <= 30; ++tp)
-            require(matrix.contains({number(Rational(step) / Rational(200)), number(Rational(tp) / Rational(200)), 0, 0, 60}),
+            require(matrix.contains({{number(Rational(step) / Rational(200)),
+                number(Rational(tp) / Rational(200)), 0, 0, 60}, {}, {}}),
                     "full replay matrix differs from the approved 20 by 27 matrix");
     }
     if (matrix_batch && !gap_free) require(venues.size() == 7, "aggregate matrix batch requires all seven venues");
@@ -2504,6 +3146,7 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
         for (auto& source : sources) {
             source.to_total = source.money_scale.coefficient_to(total_scale);
             source.to_venue = source.money_scale.coefficient_to(venue_scales[source.venue_index]);
+            source.shared_mark_scale = source.to_total == source.to_venue;
             source.price_coefficient = std::make_unique<units::Float32Coefficient>(source.rules.amount_tick, source.money_scale);
         }
         for (auto& config : configurations) config.bind_scales(sources, total_scale, venue_scales);
@@ -2530,7 +3173,8 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
             progress["checkpoint_count"] = checkpoint_count;
             checkpoint_restore_seconds = elapsed(restore_begin);
         }
-        File series(::open((output / (detailed ? "series.bin" : "series.jsonl")).c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
+        const bool binary_series = detailed || balance_hourly || trade_trace;
+        File series(::open((output / (binary_series ? "series.bin" : "series.jsonl")).c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
         File trades(tracing ? ::open((output / "trades.jsonl").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600) : -1);
         require(series.fd >= 0 && (!tracing || trades.fd >= 0), "cannot open bounded research outputs");
         StreamHash series_hash, trades_hash;
@@ -2570,12 +3214,13 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
                 {"output_write_seconds", output_timing.write_seconds}};
         };
         const auto save_checkpoint = [&] {
+            if (feature_reader) feature_reader->verify_unchanged();
             const auto began = Clock::now();
             progress["status"] = "CHECKPOINTING"; update_timings(); report_progress();
             const J header { {"schema", "grid-research-sweep-checkpoint-v1"}, {"plan_sha256", plan_hash},
                 {"build_sha256", build_hash}, {"processed_records", processed}, {"processed_blocks", blocks},
                 {"checkpoint_count", checkpoint_count + 1},
-                {"binary_series", detailed},
+                {"binary_series", binary_series},
                 {"last_ms", last_ms}, {"positions", positions} };
             checkpoint_timing.add(checkpoint(output, header, configurations, series.fd, trades.fd, workers,
                 series_hash, trades_hash, [&] { check_resources(true); report_progress(); }));
@@ -2610,7 +3255,7 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
             }
             last_ms = current.records.back().timestamp + 3000;
             const auto output_begin = Clock::now();
-            if (chart_mode == "eager" || tracing)
+            if (chart_mode == "eager" || balance_hourly || tracing || trade_trace)
                 output_timing.add(append_pending(configurations, series.fd, trades.fd, venues, workers, &series_hash, &trades_hash));
             output_elapsed += elapsed(output_begin);
             progress["status"] = "RUNNING"; progress["processed_records"] = processed;
@@ -2633,8 +3278,12 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
         const double replay_seconds = elapsed(replay_begin);
         const double measured_replay_seconds = measuring ? elapsed(measured_begin) : 0;
         for (auto& config : configurations) for (std::size_t i = 0; i < config.charts.size(); ++i) config.flush_chart(i);
+        if (feature_reader) feature_reader->verify_unchanged();
+        const auto balance_end = (plan.contains("max_records") || duration_stopped) ?
+            (processed ? std::min(end, last_ms - last_ms % minute_ms + minute_ms) : start) : end;
+        for (auto& config : configurations) config.flush_balance_hours(balance_end);
         const auto final_output_begin = Clock::now();
-        if (chart_mode == "eager" || tracing)
+        if (chart_mode == "eager" || balance_hourly || tracing || trade_trace)
             output_timing.add(append_pending(configurations, series.fd, trades.fd, venues, workers, &series_hash, &trades_hash));
         require(::fsync(series.fd) == 0 && (trades.fd < 0 || ::fsync(trades.fd) == 0), "final series synchronization failed");
         output_elapsed += elapsed(final_output_begin);
@@ -2653,7 +3302,9 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
         const auto statistics_begin = Clock::now();
         if (statistics_mode == "monthly_v1") {
             workers.submit_jobs(configurations.size(), [&](std::size_t index) {
-                configurations[index].advance_performance(statistics_end);
+                auto& config = configurations[index];
+                config.advance_performance(statistics_end);
+                if (pair_monthly) config.advance_pair_months(statistics_end);
             });
             workers.wait([&] { check_resources(); report_progress(); });
         }
@@ -2691,6 +3342,12 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
                 result["pair_fingerprint"] = config.pair_fingerprint;
             }
             if (config.performance_enabled) result["performance"] = config.performance_report(statistics_end, venues);
+            if (config.balance_enabled) result["balances"] = config.balance_report(balance_end, venues);
+            if (config.pair_monthly_enabled) {
+                result["pair_months"] = config.pair_month_report(statistics_end);
+                result["exposure"] = config.exposure_report(statistics_end, venues);
+            }
+            if (config.selection_k) result["portfolio_selection"] = config.selection_report(balance_end);
             if (config.detail_enabled) {
                 J scoped = J::array();
                 for (std::size_t i = 0; i < venues.size(); ++i)
@@ -2703,13 +3360,49 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
             return result;
         };
         J binary_descriptor;
+        std::uint64_t tmpfs_staged_bytes = 0;
         if (binary_results) {
             const auto began = Clock::now();
             const auto temporary = output / "configurations.bin.tmp";
             File file(::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
             require(file.fd >= 0, "cannot create framed result output");
             StreamHash file_hash, canonical_hash;
-            const auto emit = [&](std::string_view bytes) { write_all(file.fd, bytes); file_hash.add(bytes); };
+            // Only the transient frame stream may enter tmpfs. The native frame,
+            // checkpoints and all published catalog files still commit on disk.
+            constexpr std::uint64_t staging_cap = 64U * 1024U * 1024U;
+            File staging;
+            if (plan.value("tmpfs_frame_staging_v1", false) &&
+                available_bytes() >= limits.available + staging_cap) {
+                struct statvfs shm {};
+                if (::statvfs("/dev/shm", &shm) == 0 &&
+                    static_cast<std::uint64_t>(shm.f_bavail) * shm.f_frsize >= staging_cap)
+                    staging.fd = ::open("/dev/shm", O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+            }
+            std::uint64_t staged = 0;
+            const auto drain = [&] {
+                if (!staged) return;
+                std::uint64_t offset = 0;
+                std::array<char, 64U * 1024U> block;
+                while (offset < staged) {
+                    const auto count = ::pread(staging.fd, block.data(),
+                        std::min<std::uint64_t>(block.size(), staged - offset), static_cast<off_t>(offset));
+                    if (count < 0 && errno == EINTR) continue;
+                    require(count > 0, "cannot read staged frames");
+                    write_all(file.fd, {block.data(), static_cast<std::size_t>(count)});
+                    offset += static_cast<std::uint64_t>(count);
+                }
+                tmpfs_staged_bytes += staged; staged = 0;
+                require(::ftruncate(staging.fd, 0) == 0 && ::lseek(staging.fd, 0, SEEK_SET) == 0,
+                    "cannot release temporary frame space");
+            };
+            const auto emit = [&](std::string_view bytes) {
+                if (staging.fd >= 0) {
+                    if (staged + bytes.size() > staging_cap) drain();
+                    require(bytes.size() <= staging_cap, "oversized frame staging chunk");
+                    write_all(staging.fd, bytes); staged += bytes.size();
+                } else write_all(file.fd, bytes);
+                file_hash.add(bytes);
+            };
             emit("GRIDMP1\n"); canonical_hash.add("[");
             // Only four configuration reports are prepared concurrently. Include
             // DOM, canonical text, MessagePack and bounded queue storage in the
@@ -2737,6 +3430,7 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
                     }
                 }, 4, 224U * 1024U * 1024U));
             canonical_hash.add("]");
+            drain();
             require(::fsync(file.fd) == 0, "framed result synchronization failed");
             require(::rename(temporary.c_str(), (output / "configurations.bin").c_str()) == 0, "framed result publication failed");
             sync_directory(output);
@@ -2756,10 +3450,12 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
             {"assumption_based", true}, {"certified_historical_performance", false}, {"plan_sha256", plan_hash},
             {"build_sha256", build_hash}, {"source_count", sources.size()}, {"venue_order", venues},
             {"configuration_count", configurations.size()}, {"input_records", input_rows}, {"processed_records", processed},
+            {"tmpfs_staged_frame_bytes", tmpfs_staged_bytes},
             {"measured_records", measured_records}, {"measured_blocks", measured_blocks},
             {"processed_blocks", blocks}, {"last_ms", last_ms}, {"duration_stopped", duration_stopped},
             {"checkpoint_count", checkpoint_count}, {"chart_mode", chart_mode}, {"charts_available", chart_mode == "eager"},
-            {"statistics_mode", statistics_mode},
+            {"statistics_mode", statistics_mode}, {"balance_statistics", balance_mode}, {"execution_model", execution_model},
+            {"intraminute_order_v1", intraminute_order},
             {"fingerprint", fingerprint}, {"detailed_results_retained", plan.value("keep_results", true)},
             {"grid_level_cache", {{"enabled", plan.value("grid_level_cache", true)}, {"counting_scope", "current_process"},
                 {"hits", grid_hits}, {"misses", grid_misses}, {"bypasses", grid_bypasses},
@@ -2811,6 +3507,23 @@ int run_plan(const J& plan, BatchAudit* batch = nullptr, const std::function<voi
             {"configurations", std::move(results)} };
         if (statistics_mode == "monthly_v1" && gap_free)
             summary["statistics_calendar_scope"] = "venue_own_observed_span_v1";
+        if (uses_selection && selection_profile) {
+            double update = 0, ladder = 0, exposure = 0, ladder_wait = 0;
+            std::uint64_t ladder_hits = 0, ladder_misses = 0;
+            for (const auto& config : configurations) {
+                update += config.selection_update_seconds;
+                ladder += config.selection_ladder_seconds;
+                exposure += config.selection_exposure_seconds;
+                ladder_wait += config.selection_lock_seconds;
+                ladder_hits += config.selection_ladder_hits;
+                ladder_misses += config.selection_ladder_misses;
+            }
+            summary["selection_profile"] = {
+                {"optimized", selection_optimizations}, {"dispatch_feature_seconds", workers.selection_feature_seconds()},
+                {"hourly_update_worker_seconds", update}, {"ladder_compute_worker_seconds", ladder},
+                {"exposure_worker_seconds", exposure}, {"ladder_lock_wait_worker_seconds", ladder_wait}, {"ladder_cache_hits", ladder_hits},
+                {"ladder_computations", ladder_misses}};
+        }
         if (binary_results) { summary.erase("configurations"); summary["binary_configurations"] = std::move(binary_descriptor); }
         atomic_json(output / "summary.json", summary);
         progress["status"] = status; progress["processed_records"] = processed; progress["processed_blocks"] = blocks;

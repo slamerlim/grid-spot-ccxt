@@ -358,6 +358,9 @@ def freeze_study(preparation: Path, binary: Path, output: Path) -> Path:
         code_root / "scripts/research_sweep_differential.py",
         code_root / "scripts/research_sweep_verify.py",
         code_root / "cpp/backtest/sweep.cpp",
+        code_root / "cpp/backtest/sweep_balance_scope.inc",
+        code_root / "cpp/backtest/sweep_balance_observer.inc",
+        code_root / "cpp/backtest/sweep_limit_orders.inc",
         code_root / "cpp/backtest/sweep.hpp",
         code_root / "cpp/backtest/sweep_units.cpp",
         code_root / "cpp/backtest/sweep_units.hpp",
@@ -913,9 +916,9 @@ def prior_evidence(
     return accepted
 
 
-def _detail_checkpoint_prefix(original: Path) -> int:
+def _detail_checkpoint_prefix(original: Path) -> tuple[int, str]:
     """Validate saved checkpoints and copy only their durable series prefix."""
-    valid: list[int] = []
+    valid: list[tuple[int, str]] = []
     footer_start = b'],"payload_sha256":"'
     footer_size = len(footer_start) + 64 + 3
     for name in ("checkpoint.latest.json", "checkpoint.previous.json"):
@@ -959,7 +962,7 @@ def _detail_checkpoint_prefix(original: Path) -> int:
                     digest.update(block)
                     remaining -= len(block)
             if digest.hexdigest() == header["series_sha256"]:
-                valid.append(size)
+                valid.append((size, digest.hexdigest()))
         except (OSError, ValueError, KeyError, TypeError):
             continue
     if not valid:
@@ -977,33 +980,47 @@ def copy_checkpoint(binary: Path, source_output: Path, output: Path) -> dict[str
     if binding.get("launcher", {"kind": "direct"}) != launcher:
         raise Blocked("resume NUMA launcher or policy differs from original")
     original = Path(plan["output_dir"])
+    binary_series = bool(
+        plan.get("detail_mode")
+        or plan.get("balance_statistics") == "hourly"
+        or plan.get("trade_trace_v1")
+    )
     filenames = (
         "checkpoint.latest.json",
         "checkpoint.previous.json",
-        "series.bin" if plan.get("detail_mode") else "series.jsonl",
+        "series.bin" if binary_series else "series.jsonl",
         "trades.jsonl",
     )
     files = [original / name for name in filenames if (original / name).is_file()]
-    committed_series = _detail_checkpoint_prefix(original) if plan.get("detail_mode") else None
+    committed_series = _detail_checkpoint_prefix(original) if binary_series else None
     if not any(path.name.startswith("checkpoint.") for path in files):
         raise Blocked("no saved checkpoint to resume")
     target = output / "engine"
     target.mkdir()
     observed = resource_observation(_ACTIVE_JOB_ROOT or output)
-    projected = sum(path.stat().st_size for path in files)
+    projected = sum(
+        committed_series[0]
+        if path.name == "series.bin" and committed_series
+        else path.stat().st_size
+        for path in files
+    )
     observed["artifact_bytes"] += projected
     observed["free_disk_bytes"] -= projected
     check_resources(observed, plan["runtime_limits"])
     for path in files:
         if path.name == "series.bin" and committed_series is not None:
             with path.open("rb") as source, (target / path.name).open("xb") as destination:
-                remaining = committed_series
+                remaining, expected_digest = committed_series
+                digest = hashlib.sha256()
                 while remaining:
                     block = source.read(min(remaining, 1024**2))
                     if not block:
                         raise Blocked("committed detailed series changed during copying")
+                    digest.update(block)
                     destination.write(block)
                     remaining -= len(block)
+                if digest.hexdigest() != expected_digest:
+                    raise Blocked("committed detailed series checksum changed during copying")
                 destination.flush()
                 os.fsync(destination.fileno())
         else:

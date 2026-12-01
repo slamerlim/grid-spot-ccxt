@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
 import json
 import os
 import zlib
@@ -70,16 +68,11 @@ COLUMNS = (
     Column("max_drawdown_ms", "Дата макс. просадки", "date"),
     Column("median_monthly_pnl_pct", "Медианный месячный PnL, %"),
     Column("median_monthly_drawdown_pct", "Медианная месячная просадка, %"),
-    Column("median_monthly_profit_factor", "Медианный месячный PF закрытий"),
-    Column("monthly_net_pnl_ratio", "Прибыль / убыток полных месяцев по общему PnL"),
-    Column("monthly_net_pnl_ratio_status", "Статус отношения месяцев", "text"),
     Column("positive_pnl_months", "Прибыльных полных месяцев"),
     Column("negative_pnl_months", "Убыточных полных месяцев"),
     Column("full_months", "Полных месяцев UTC"),
     Column("median_pnl_months", "Месяцев в медиане PnL"),
     Column("median_pnl_missing_months", "Месяцев без PnL %"),
-    Column("median_pf_months", "Месяцев в медиане PF"),
-    Column("median_pf_missing_months", "Месяцев без PF"),
     Column("median_drawdown_status", "Статус медианы просадки", "text"),
     Column("median_dd_months", "Месяцев в медиане просадки"),
     Column("median_dd_missing_months", "Месяцев без процента просадки"),
@@ -91,8 +84,6 @@ COLUMNS = (
     Column("winning_closures", "Прибыльных закрытий"),
     Column("losing_closures", "Убыточных закрытий"),
     Column("breakeven_closures", "Безубыточных закрытий"),
-    Column("profit_factor", "PF закрытых позиций"),
-    Column("profit_factor_status", "Статус PF", "text"),
     Column("sharpe", "Sharpe"),
     Column("sharpe_status", "Статус Sharpe", "text"),
     Column("sortino", "Sortino"),
@@ -117,21 +108,14 @@ DEFAULT_COLUMNS = (
     "max_drawdown_pct",
     "median_monthly_pnl_pct",
     "median_monthly_drawdown_pct",
-    "median_monthly_profit_factor",
-    "monthly_net_pnl_ratio",
-    "monthly_net_pnl_ratio_status",
     "positive_pnl_months",
     "negative_pnl_months",
-    "median_pf_months",
-    "median_pf_missing_months",
     "peak_spent",
     "spent",
     "fees",
     "unrealized_gross",
     "net_profit_closed",
     "net_loss_closed",
-    "profit_factor",
-    "profit_factor_status",
     "sharpe",
     "sortino",
     "buy_count",
@@ -310,7 +294,9 @@ def check_configuration_depth(result: dict[str, Any], configuration: dict[str, A
         raise ValueError("Глубина BUY в результате и manifest различается")
 
 
-def _scope(unpacker: Any, venue: str, month: int | None) -> dict[str, Any] | None:
+def _scope(
+    unpacker: Any, venue: str, month: int | None, fields: tuple[str, ...]
+) -> dict[str, Any] | None:
     if unpacker.read_array_header() != 4:
         raise ValueError("Неверная структура месячного результата")
     name = unpacker.unpack()
@@ -331,7 +317,7 @@ def _scope(unpacker: Any, venue: str, month: int | None) -> dict[str, Any] | Non
             unpacker.skip()
     if not isinstance(selected, list):
         raise ValueError("Финансовый период отсутствует")
-    return matrix._unpack_period(selected, overall=month is None)
+    return matrix._unpack_period(selected, fields, overall=month is None)
 
 
 def project(
@@ -368,13 +354,17 @@ def project(
         if key != "performance":
             unpacker.skip()
             continue
-        if unpacker.read_map_header() != 1 or unpacker.unpack() != "binary_monthly_v1":
+        encoding = unpacker.unpack() if unpacker.read_map_header() == 1 else None
+        if encoding not in ("binary_monthly_v1", "binary_monthly_v2"):
             raise ValueError("Неподдерживаемый формат финансовых показателей")
         if unpacker.read_array_header() != 2:
             raise ValueError("Неверная структура биржевых итогов")
-        period = _scope(unpacker, venue, month)
+        fields = (
+            matrix.LEGACY_PERIOD_FIELDS if encoding == "binary_monthly_v1" else matrix.PERIOD_FIELDS
+        )
+        period = _scope(unpacker, venue, month, fields)
         for _ in range(unpacker.read_array_header()):
-            candidate = _scope(unpacker, venue, month)
+            candidate = _scope(unpacker, venue, month, fields)
             if candidate is not None:
                 period = candidate
     if period is None or unpacker.tell() != len(raw):
@@ -465,21 +455,14 @@ def read_rows(archive: Archive, venue: str, period: str) -> list[Row]:
 
 MEDIAN_KEYS = (
     "median_monthly_pnl_pct",
-    "median_monthly_profit_factor",
     "full_months",
     "median_pnl_months",
     "median_pnl_missing_months",
-    "median_pf_months",
-    "median_pf_missing_months",
-    "monthly_net_pnl_ratio",
-    "monthly_net_pnl_ratio_status",
     "positive_pnl_months",
     "negative_pnl_months",
 )
-LEGACY_MEDIAN_KEYS = MEDIAN_KEYS[:7]
-MEDIAN_FRACTION_KEYS = frozenset(
-    ("median_monthly_pnl_pct", "median_monthly_profit_factor", "monthly_net_pnl_ratio")
-)
+# Positions of the supported fields in previously published seven/eleven-field indexes.
+LEGACY_MEDIAN_POSITIONS = (0, 2, 3, 4, 9, 10)
 MEDIAN_MAGIC = b"GRIDMED1\n"
 # The accepted 59,367-row depth matrix needs about 30 MiB for six exact scopes.
 MEDIAN_LIMIT = 64 * 1024**2
@@ -493,55 +476,26 @@ MISSING_DRAWDOWN = {
 
 
 def monthly_medians(periods: Iterable[dict[str, Any]]) -> Row:
-    """Exact full-month summaries; closed PF and marked PnL remain distinct."""
+    """Exact full-month PnL median and coverage, independent of archived trade ratios."""
     returns: list[Fraction] = []
-    factors: list[Fraction] = []
-    count = 0
-    positive_months = negative_months = 0
-    positive_pnl = negative_pnl = Fraction()
+    count = positive_months = negative_months = 0
     for period in periods:
         if period["complete_month"] is not True:
             continue
         count += 1
         pnl = Fraction(period["total_pnl"])
-        if pnl > 0:
-            positive_months += 1
-            positive_pnl += pnl
-        elif pnl < 0:
-            negative_months += 1
-            negative_pnl -= pnl
+        positive_months += pnl > 0
+        negative_months += pnl < 0
         peak = Fraction(period["peak_spent"])
         if peak < 0:
             raise ValueError("Отрицательный пик spent")
         if peak:
             returns.append(pnl * 100 / peak)
-        profit, loss = (Fraction(period[key]) for key in ("net_profit_closed", "net_loss_closed"))
-        factor = period["profit_factor"]
-        if period["profit_factor_status"] == "available":
-            if factor is None or loss <= 0 or profit < 0 or Fraction(factor) != profit / loss:
-                raise ValueError("Месячный PF не совпадает с чистыми результатами закрытий")
-            factors.append(Fraction(factor))
-        elif factor is not None or period["profit_factor_status"] not in (
-            "no_losses",
-            "no_closures",
-        ):
-            raise ValueError("Некорректный статус месячного PF")
     return {
         "median_monthly_pnl_pct": median(returns) if returns else None,
-        "median_monthly_profit_factor": median(factors) if factors else None,
         "full_months": count,
         "median_pnl_months": len(returns),
         "median_pnl_missing_months": count - len(returns),
-        "median_pf_months": len(factors),
-        "median_pf_missing_months": count - len(factors),
-        "monthly_net_pnl_ratio": positive_pnl / negative_pnl if negative_pnl else None,
-        "monthly_net_pnl_ratio_status": (
-            "no_full_months"
-            if not count
-            else "no_negative_months"
-            if not negative_pnl
-            else "available"
-        ),
         "positive_pnl_months": positive_months,
         "negative_pnl_months": negative_months,
         **MISSING_DRAWDOWN,
@@ -575,8 +529,7 @@ def _month_bounds(month: str) -> tuple[int, int]:
 
 
 MEDIAN_PERIOD_POSITIONS = tuple(
-    (key, matrix.PERIOD_FIELDS.index(key))
-    for key in ("peak_spent", "total_pnl", "net_profit_closed", "net_loss_closed", "profit_factor")
+    (key, matrix.PERIOD_FIELDS.index(key)) for key in ("peak_spent", "total_pnl")
 )
 
 
@@ -590,7 +543,10 @@ def _packed_periods(
     if expected_periods is not None and len(periods) != len(expected_periods):
         raise ValueError("Месячный календарь конфигурации различается")
     for index, (period, month) in enumerate(zip(periods, months, strict=True)):
-        if not isinstance(period, list) or len(period) != len(matrix.PERIOD_FIELDS):
+        if not isinstance(period, list) or len(period) not in (
+            len(matrix.PERIOD_FIELDS),
+            len(matrix.LEGACY_PERIOD_FIELDS),
+        ):
             raise ValueError("Неверная структура месяца")
         start, end, complete = period[:3]
         expected = _month_bounds(month)
@@ -605,13 +561,12 @@ def _packed_periods(
         if complete:
             yield {
                 "complete_month": True,
-                "profit_factor_status": period[matrix.PERIOD_FIELDS.index("profit_factor_status")],
                 **{key: _packed_fraction(period[index]) for key, index in MEDIAN_PERIOD_POSITIONS},
             }
 
 
 def build_medians(archive: Archive) -> MedianIndex:
-    """One bounded pass; retain only two exact medians and coverage per scope."""
+    """One bounded pass; retain the exact PnL median and coverage per scope."""
     if signature(archive.publication) != archive.identity:
         raise ValueError("Результаты изменились")
     result: MedianIndex = {}
@@ -621,7 +576,10 @@ def build_medians(archive: Archive) -> MedianIndex:
             packed = msgpack.unpackb(matrix._verified_payload_bytes(payload, checksum), raw=False)
             if len(packed) != len(matrix.RESULT_FIELDS) + 1 or packed[0] != config_id:
                 raise ValueError("Конфигурация в индексе и бинарном файле различается")
-            scopes = packed[-1]["performance"]["binary_monthly_v1"]
+            performance = packed[-1]["performance"]
+            if set(performance) not in ({"binary_monthly_v1"}, {"binary_monthly_v2"}):
+                raise ValueError("Неподдерживаемый формат финансовых показателей")
+            (scopes,) = performance.values()
             rows = [scopes[0], *scopes[1]]
             if [row[0] for row in rows] != [None, *archive.venues]:
                 raise ValueError("Биржи конфигурации различаются")
@@ -703,19 +661,12 @@ def load_medians(archive: Archive, path: Path) -> MedianIndex:
     for config_id, scopes in packed:
         result[config_id] = {}
         for venue, values in zip(("total", *archive.venues), scopes, strict=True):
-            if len(values) not in (len(LEGACY_MEDIAN_KEYS), len(MEDIAN_KEYS)):
+            if len(values) in (7, 11):
+                values = [values[i] if i < len(values) else None for i in LEGACY_MEDIAN_POSITIONS]
+            if len(values) != len(MEDIAN_KEYS):
                 raise ValueError("Неверная структура медиан")
-            keys = MEDIAN_KEYS if len(values) == len(MEDIAN_KEYS) else LEGACY_MEDIAN_KEYS
-            row: Row = dict(zip(keys, values, strict=True))
-            for key in MEDIAN_FRACTION_KEYS.intersection(row):
-                row[key] = _packed_fraction(row[key])
-            if len(values) == len(LEGACY_MEDIAN_KEYS):
-                row.update(
-                    monthly_net_pnl_ratio=None,
-                    monthly_net_pnl_ratio_status="not_computed",
-                    positive_pnl_months=None,
-                    negative_pnl_months=None,
-                )
+            row: Row = dict(zip(MEDIAN_KEYS, values, strict=True))
+            row["median_monthly_pnl_pct"] = _packed_fraction(row["median_monthly_pnl_pct"])
             result[config_id][venue] = {**row, **MISSING_DRAWDOWN}
     return result
 
@@ -793,8 +744,6 @@ def read_configuration(archive: Archive, config_id: str) -> tuple[list[Row], dic
         )
         summary["scope"] = "Весь портфель" if venue == "total" else venue.upper()
         summary.update(monthly_medians(scope["monthly"]))
-        status = summary["monthly_net_pnl_ratio_status"]
-        summary["monthly_net_pnl_ratio_status"] = STATUS.get(str(status), str(status))
         overall.append(summary)
         periods: list[Row] = []
         cumulative, peak = Fraction(), Fraction()
@@ -923,12 +872,3 @@ def sort_rows(rows: list[Row], key: str, descending: bool = False) -> list[Row]:
     missing = [row for row in rows if row.get(key) is None]
     # Stable input order resolves equal exact values. Missing values stay last.
     return sorted(present, key=lambda row: cast(Any, row[key]), reverse=descending) + missing
-
-
-def exact_csv(rows: list[Row], columns: list[str]) -> str:
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow([BY_KEY[key].label for key in columns])
-    for row in rows:
-        writer.writerow(["" if row.get(key) is None else str(row[key]) for key in columns])
-    return output.getvalue()

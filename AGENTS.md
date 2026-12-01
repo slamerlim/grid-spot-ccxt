@@ -890,3 +890,12 @@ Implement and validate this matrix on the same109 pairs; preparation alone does
 not start its full history replay. Do not silently prune configurations by old
 profit. Keep binary results, SSH loopback viewer/native table double-click and
 the existing current publication until new results are independently verified.
+
+The owner's standing constraint for GRID strategy research is TP-only closure.
+An open position can close only through the configured pair, venue or global
+take-profit trigger. Age, a breached BUY floor, and the end of a month or data
+cannot liquidate a position. Entry filters and pauses may affect new BUYs.
+Keep any remaining position and its last observed valuation in the result.
+Exclude forced-exit variants from strategy selection and preserve their archived
+evidence. Check the run plan, SELL trace and monthly pause receipts against this
+constraint before including a new experiment in the comparison.

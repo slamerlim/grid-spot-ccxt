@@ -6,6 +6,7 @@ import json
 import os
 import struct
 import subprocess
+from collections.abc import Sequence
 from fractions import Fraction as F
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,11 @@ def engine() -> Path:
 
 
 def source(
-    directory: Path, venue: str, symbol: str, prices: list[int], offsets: list[int] | None = None
+    directory: Path,
+    venue: str,
+    symbol: str,
+    prices: Sequence[float],
+    offsets: list[int] | None = None,
 ) -> dict[str, Any]:
     directory.mkdir(parents=True, exist_ok=True)
     offsets = offsets if offsets is not None else list(range(len(prices)))

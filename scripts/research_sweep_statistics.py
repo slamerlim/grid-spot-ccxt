@@ -18,7 +18,7 @@ from fractions import Fraction as F
 from pathlib import Path
 from typing import Any
 
-from scripts.research_sweep_reference import reference
+from scripts.research_sweep_reference import price_phases, reference
 
 
 def calendar_fixtures(directory: Path) -> list[dict[str, Any]]:
@@ -144,8 +144,8 @@ def verify_performance(plan: dict[str, Any], directory: Path) -> dict[str, int]:
     for source in sources:
         for record in struct.iter_unpack("<qffff", Path(source["path"]).read_bytes()):
             if begin <= record[0] < end:
-                for phase, price in enumerate(record[1:]):
-                    marks[record[0] + phase * 1000][source["id"]] = F(price)
+                for phase, price_index in enumerate(price_phases(plan)):
+                    marks[record[0] + phase * 1000][source["id"]] = F(record[1 + price_index])
     checked = sum(
         _verify_configuration(
             sources,
@@ -269,10 +269,6 @@ def _verify_configuration(
                 "winning_closures": sum(net > 0 for net in closing[scope]),
                 "losing_closures": sum(net < 0 for net in closing[scope]),
                 "breakeven_closures": sum(net == 0 for net in closing[scope]),
-                "profit_factor": profits / losses if losses else None,
-                "profit_factor_status": "no_closures"
-                if not closing[scope]
-                else ("no_losses" if not losses else "available"),
             }
         )
         baselines[scope] = point
@@ -326,7 +322,7 @@ def _verify_configuration(
         if current[scope] < scope_end:
             finish(scope, scope_end)
     actual = config.get("performance", {})
-    if actual.get("schema") != "grid-monthly-performance-v1":
+    if actual.get("schema") not in ("grid-monthly-performance-v1", "grid-monthly-performance-v2"):
         raise ValueError("missing monthly performance output")
     actual_scopes = {
         "total": actual["total"],
@@ -383,12 +379,4 @@ def _verify_configuration(
         ):
             if F(str(overall[field])) != sum((F(row[field]) for row in wanted), F()):
                 raise ValueError(f"independent overall performance mismatch: {field}")
-        profit = sum((row["net_profit_closed"] for row in wanted), F())
-        loss = sum((row["net_loss_closed"] for row in wanted), F())
-        if (
-            (overall["profit_factor"] is None) != (loss == 0)
-            or loss
-            and F(overall["profit_factor"]) != profit / loss
-        ):
-            raise ValueError("independent overall profit factor mismatch")
     return checked

@@ -22,7 +22,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
 
-add_library(grid_research numeric.cpp history.cpp market.cpp engine.cpp simulator.cpp portfolio.cpp study.cpp trace.cpp comparison.cpp sweep.cpp sweep_units.cpp)
+add_library(grid_research numeric.cpp history.cpp market.cpp engine.cpp simulator.cpp portfolio.cpp study.cpp trace.cpp comparison.cpp sweep.cpp sweep_units.cpp sweep_selection_features.cpp)
 target_include_directories(grid_research PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(grid_research SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor)
 target_link_libraries(grid_research PUBLIC OpenSSL::Crypto Threads::Threads)

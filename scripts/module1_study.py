@@ -425,7 +425,8 @@ def financial_checks(result: dict[str, Any]) -> list[str]:
                 )
                 if profit < 0 or loss < 0 or profit - loss != realized:
                     errors.append(f"{label}:realized_components")
-                if loss == 0 and metrics["profit_factor"] is not None:
+                # Older finite-fund study publications included this optional ratio.
+                if loss == 0 and metrics.get("profit_factor") is not None:
                     errors.append(f"{label}:undefined_profit_factor")
                 for kind in ("raw", "net", "buy_hold_raw", "buy_hold_net"):
                     if kind not in row:

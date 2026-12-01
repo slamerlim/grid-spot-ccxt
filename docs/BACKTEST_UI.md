@@ -17,31 +17,161 @@ Keep that terminal open and visit
 **http://127.0.0.1:8888/module1/backtesting/**.
 The SSH service and its port are unchanged.
 
-## Table
+## Realized profit and configuration charts
+
+Set `GRID_RESULTS_ACCOUNTING` to the verified accounting publication and pin its
+SHA-256 with `GRID_RESULTS_ACCOUNTING_SHA256`. Its manifest binds the shortlist and
+history files below. The main table starts with all published configurations from
+the matrix and the fixed ten. The selector also opens either group separately.
+Percentages are the default. A double-click keeps the selected scope, period and
+price order when opening the configuration. The second column shows mean realized
+profit (RP) per 30 days, normalized by peak spent in the percentage view.
+The default table also shows positive closed profit (P), signed
+realized net PnL (RP), the three 30-day P rates, marked net PnL (change in
+equity) and maximum drawdown. Six spot balances show the end of the selected
+period. For unreserved coins (`base_cost_free`), the table shows the highest
+market value reached over the period, using the recorded hourly highs. A matrix
+row has a peak once its detailed replay is available. The shortlist also shows
+rank, role and the share of months meeting each profitability target in both
+price orders. In the LIMIT model release and re-reservation during SELL
+replacement can happen at the same simulated timestamp. The first hour attaining
+the maximum identifies the interval; it does not measure time spent unreserved.
+The column guide below the table
+explains every selectable field, its denominator and any equivalent fields.
+Filters and sorting apply to all rows in the selected group before server-side pagination.
+
+`GRID_RESULTS_HOME` and `GRID_RESULTS_HOME_SHA256` pin a verified publication
+with one configuration and both price orders. With this configured, the home
+page opens that configuration using the same detail charts. The headline RP
+divides the annual net closed result by 12 and by the annual peak spent.
+Existing links to the published accounting configuration cards remain usable.
+
+P sums the positive results of individual position closures after both trading
+fees, including positions sold by an exchange or portfolio TP. RP deducts the
+losses on the other closures. Both 30-day amounts use the actual calendar
+duration for the selected scope. The default return columns divide 30-day P by
+peak, minute-close median and minute-close mean spent respectively. The signed
+30-day RP rates are selectable separately. The monthly target and rankings use
+marked net PnL. Historical reports without a saved split can be supplemented
+from verified engine frames with `python -m scripts.results_accounting_profit PUBLICATION`.
+When a frame was discarded, `python -m scripts.replay_accounting_profit --help`
+lists the options for reproducing the selected scenario and shards from their
+pinned plans and executables. Each supplement is bound to its publication,
+scenario, trades and financial totals. A missing supplement leaves P blank.
+A zero denominator gives a blank percentage. RP, the marked PnL and monetary
+balances can be displayed in USDT or relative to the same period peak. The accounts
+use a retrospective per-venue starting balance computed for concurrent next-BUY
+reserves. This accounting layer cannot constrain or fund trades in the replay.
+
+Cards open with monthly net PnL as bars around zero. In percentage mode a dashed
+line marks +10% of each month's peak spent. Partial months have lighter bars.
+The monthly table and charts for equity, closing spent and cumulative Sharpe/Sortino
+are grouped below the PnL chart.
+The shortlist retains the signed side-by-side summaries and both monthly price
+paths. Opening the matrix defaults to its original O→H→L→C path; explicit scenario
+links keep their selection. The matrix percentage chart also shows cumulative PnL
+relative to the peak spent reached by each month-end. Hour views cover one UTC
+month at a time, and day views cover the selected period. Equity shows the closing
+value and observed range for each interval. Realized profit is a staircase of
+interval closing values. Each card identifies the observation used for each
+balance. The detailed time series show
+equity, RP, spent, quote_total, quote_free, quote_used, base_cost_total,
+base_cost_free and base_cost_used together as nine individual charts. One read
+supplies all nine series for the selected interval. Spent shows the closing cost
+and intrainterval peaks. The base_cost series show the market value of the coins.
+The free-coin chart and its comparison overlay show the maximum for each selected
+hour or UTC day. The daily maximum is the largest hourly high in that day. The
+comparison legend identifies interval highs and closing values. Other metrics
+retain their optional OHLC view. Shortlist
+charts are prebuilt. The matrix card offers a confirmed single-configuration replay,
+shows its progress, then opens its verified cached series. The original top-ten
+and archive readers below continue to support older publications.
+
+The offline calculation is `python -m scripts.run_accounting_study RUN_DIR`
+after preparing the pinned binaries in `RUN_DIR/builds` with
+`scripts/build_accounting_profiles.py`. Its `progress.json` counts verified
+configuration replays across both periods and both price paths. `active.json`
+points to the current batch and its native progress file. After an interruption,
+the same command with `--resume` verifies previously committed shards and restores
+a compatible native checkpoint when present. Published chart and table frames use
+MessagePack, zlib and SHA-256. Final activation runs
+`python -m scripts.publish_accounting_study RUN_DIR/publication.json --activate`.
+It checks the persisted results, waits for the detail worker to become idle and
+switches the two local services together. Both services read the optional
+`/opt/grid-runs/results-viewer-ssh/accounting.env`. If the new worker or HTTP
+health check fails, the launcher restores the previous selection.
+
+For the LIMIT-order replay pass `--limit-orders` to the study runner, including
+on resume. Add `--activate-after-audit` to run verification and switch the
+viewer and detail worker when the complete study is ready. Each accepted SELL
+reserves its remaining quantity. A new BUY can
+therefore leave free base until the preceding SELL is cancelled and its
+replacement is accepted. Each hourly balance range includes these simulated
+order events; the closing balance is the last observation of the interval.
+Aggregate exits hold a fixed tick-valid SELL until a later price strictly
+crosses it. The manifest identifies the execution model and comparison parent.
+The ten retained strategies are ranked again using the new annual results.
+The release audit writes `comparison.bin` with PnL, sales and ending inventory
+comparisons and a real replacement hour. It also checks the number of rows
+and source hashes before enabling the new publication.
+
+## Standalone top-ten viewer
+
+Without an accounting publication the SSH viewer opens ten distinct portfolio results from the matched TP-only studies for
+November 2025 through October 2026, starting with empty positions. The shortlist ranks both
+intraminute orders together by profitable months, months strictly above 10% of monthly peak
+spent, then the smaller net PnL over the year. Repeated trading trajectories appear once.
+The leader is green and the control is blue. When they coincide, the green row has a blue role
+cell marked “Лидер · Контроль”. A double-click opens the verified monthly results for that
+configuration. Filtering the table or selecting an exchange changes the visible metrics while
+preserving the original portfolio ranks. The viewer expresses performance only as
+percentages or ratios. Period PnL uses that period’s simultaneous peak spent. The shares
+of profitable months and months above 10% use the common complete months of the selected
+scope in both paths. The monthly median uses only defined returns in complete months.
+The main page has two periods. **Ноябрь 2025 — октябрь 2026** defaults to the
+original empty-start annual replay. **Вся история** uses the separate full-history
+replay of the same ten configurations and both intraminute orders. Each replay
+starts with empty positions at its own start. A double-click carries the period
+and exchange into the configuration URL. The card shows the period totals and
+the available monthly rows and charts. Returning to the main page restores the
+selection. Portfolio ranks refer to the original annual comparison in both views.
+Each card describes the entry, grid, averaging limits, take-profit and restart
+rules of its configuration. Its Equity chart starts at zero and accumulates net
+monthly PnL after fees, including changes in the value of open positions. Each
+line uses one denominator throughout: that price path's peak simultaneous spent
+for the displayed period and scope. The final point matches the summary return.
+The two paths represent the two simulated intraminute price orders. For partial
+months, the point represents the last available observation.
+The service verifies the full-history binary using `GRID_RESULTS_HISTORY_SHA256`
+and checks its binding to the ranked publication.
+
+The service loads the compact publication named by `GRID_RESULTS_SHORTLIST` and verifies
+`GRID_RESULTS_SHORTLIST_SHA256` before displaying it. Rebuild the offline file with
+`python -m scripts.build_results_shortlist REVIEW_DIRECTORY OUTPUT_FILE`.
+The historical matrix reader remains available for standalone archive inspection.
+
+## Historical matrix table
 
 - **Результат** selects the whole portfolio or one of five exchanges.
 - **Период** selects overall history or one of 53 calendar months. Monthly PnL
-  and fees belong to that month; monthly Sharpe/Sortino are cumulative from
+  uses that month's peak spent. Monthly Sharpe/Sortino are cumulative from
   history start through that month. Monthly views do not substitute whole-run
   drawdown or holding duration for unavailable monthly measurements.
 - **Поля для фильтрации** accepts every available column, including columns
   hidden from the table. Multiple conditions are combined with AND. Numbers
   support exact equality, inequality, inclusive bounds, ranges and missing
   values. Text supports literal case-insensitive contains, equality and missing
-  values. A missing exchange/global TP means disabled. Missing PF/risk values
+  values. A missing exchange/global TP means disabled. Missing risk values
   retain their saved reason in the corresponding status column.
 - **Сортировать по** and **По убыванию** apply exact server-side sorting; missing
   values remain last. The main table pages through 100 rows at a time.
-- **Столбцы таблицы** controls the main table's profitability/loss fields and
-  configuration parameters. Spent, trade counts and Sharpe/Sortino remain on
-  configuration detail pages. Display numbers are rounded;
+- **Столбцы таблицы** selects configuration parameters, return and drawdown
+  percentages, and performance ratios, including Sharpe and Sortino. Display numbers are rounded;
   numeric filters and sidebar sorting use exact fractions, never binary floats.
   Dates and date-filter inputs use Europe/Moscow unless an explicit timezone
   is entered. A range includes both endpoints.
 - Filters, sort order and visible-column choices are retained when switching
   between totals and months wherever the selected fields remain available.
-- **CSV с точными значениями** downloads the filtered table with exact stored
-  numbers (ratios where needed), independently of visual rounding.
 - **PnL / пик spent, %** is visible by default and uses the selected period's
   net PnL and peak spent. **Макс. просадка / пик spent, %** divides the stored
   lifetime maximum monetary drawdown by lifetime peak spent. This is an
@@ -51,39 +181,35 @@ The SSH service and its port are unchanged.
 - The main table uses the native Streamlit dataframe again: header sorting,
   resizing, scrolling and search remain available. A single click highlights a
   cell; **double-click anywhere in a data row** opens that configuration's
-  separate page. It contains all six
-  portfolio/venue totals, a full monthly table, exact CSV downloads, and six
-  charts with UTC months on the X axis: cumulative/monthly net PnL, spent and
-  monthly peak spent, monthly PnL percentage, cumulative Sharpe/Sortino and
-  monthly profit factor. The detail scope can be changed independently. Row
+  separate page. It contains portfolio and exchange totals, a full monthly
+  table and charts. Charts show Equity, cumulative and monthly PnL in
+  percent, and cumulative Sharpe/Sortino. Detailed
+  replay also provides monthly drawdown percentages and normalizes its PnL,
+  spent and drawdown trajectories by the selected scope's lifetime peak spent.
+  The detail scope can be changed independently. Row
   selection uses the underlying configuration ID after filtering/sorting;
   links also open configurations directly using `?config=CONFIG_ID`.
-- Whole-history portfolio net PnL determines the two best/worst cards at the top,
+- Whole-history portfolio net PnL divided by portfolio peak spent determines the two best/worst cards at the top,
   independently of the table's filters. Exact comparisons and canonical ordinal
   resolve ties; both cards link to the configuration page.
 - Separate top cards rank configurations by exact **median monthly PnL %** over
   complete UTC months. Only configurations with a defined result for every
   complete month enter this comparison; the number compared and months used are
   displayed. The whole-history PnL cards remain separate.
-- Monthly PnL percentage and PF medians use complete UTC months only. PnL uses
-  that month's peak spent; a zero denominator is omitted. PF uses available net
-  closure ratios only, including a valid zero, and shows included/missing counts.
+- The monthly PnL percentage median uses complete UTC months with positive
+  peak spent. Each monthly percentage uses that month's peak spent.
   Partial months remain in financial totals. An even median averages its two
   central exact values. Medians cover the full history of the selected scope.
-- The closed-position PF excludes open inventory. An undefined PF with status
-  `no_losses` means no losing *closed* positions, not no losses in the portfolio.
-  The separate positive/negative full-month ratio sums changes in marked net
-  PnL, including open-position valuation. Its two month counts are shown beside
-  it. The page also identifies the exact published study SHA-256.
+- The page also identifies the exact published study SHA-256.
 
-The current service publication contains 59,367 configurations, 109 selected
+The earlier full-matrix publication contains 59,367 configurations, 109 selected
 pairs on BingX, Gate, HTX, KuCoin and OKX, and a single captured set of
 public CCXT rules applied to each pair's full history. It is an assumption-based
 simulation, not certified historical performance. Original seven-venue files
 remain preserved separately; the viewer reads one publication at a time and
 binds its cache and median derivative to that publication's hashes.
 
-The current study applies a **60-consecutive-minute flat OHLC filter**:
+That study applied a **60-consecutive-minute flat OHLC filter**:
 an exchange+pair is excluded if 60 successive one-minute records have the same
 `O=H=L=C` price, including runs spanning read blocks or ending at EOF. The
 complete local audit selected **109 of 881 parent pairs**, **70,628,589 records** and
@@ -91,7 +217,7 @@ five exchanges (BingX 15, Gate 5, HTX 11, KuCoin 26, OKX 52). The new matrix
 uses the same dated public CCXT rule snapshot with seven BUY depths from 30%
 to 60%. The full run and independent audit completed for all 59,367 rows.
 Validation and short calibration passed. The owner waived the load test and
-weekly rehearsal. [Active publication](/opt/grid-runs/results-viewer-ssh/depth-matrix-20261122-nc93lrj3/final-publication.json).
+weekly rehearsal. [Full-matrix publication](/opt/grid-runs/results-viewer-ssh/depth-matrix-20261122-nc93lrj3/final-publication.json).
 The previous 4,480-configuration publication remains available separately.
 
 ## Detailed replay
@@ -191,7 +317,7 @@ reader, retaining exact numbers only for the selected scope/period. It does not
 materialize the full monthly matrix in RAM or create a second result database.
 Details read just the selected configuration's verified binary frame; up to
 eight configurations are cached. No strategy replay is needed for monthly
-PnL/PF/risk tables/charts. Additional intramonth drawdowns/trajectories require
+PnL and risk tables/charts. Additional intramonth drawdowns/trajectories require
 the explicitly confirmed detail replay. Missing chart values remain gaps, not zeros.
 An independent binary median index covers 356,202 configuration and scope summaries
 in 17,291,437 bytes. It includes the exact full-month marked-PnL ratio and is

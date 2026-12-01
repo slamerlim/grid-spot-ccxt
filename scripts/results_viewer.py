@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import os
 import time
+import zlib
 from contextlib import closing
 from fractions import Fraction
+from html import escape
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlencode
 
 import altair as alt
 import pandas as pd  # type: ignore[import-untyped]
 import streamlit as st
 
 from scripts import research_sweep as runner
+from scripts import results_shortlist as shortlist
 from scripts import results_viewer_data as data
 from scripts import results_viewer_jobs as jobs
 
@@ -23,6 +27,9 @@ DEFAULT_PUBLICATION = Path(
 INTEGER_COLUMNS = frozenset(
     {
         "ordinal",
+        "rank",
+        "positive_months",
+        "hit_months",
         "buy_count",
         "sell_count",
         "winning_closures",
@@ -34,13 +41,21 @@ INTEGER_COLUMNS = frozenset(
         "full_months",
         "median_pnl_months",
         "median_pnl_missing_months",
-        "median_pf_months",
-        "median_pf_missing_months",
         "positive_pnl_months",
         "negative_pnl_months",
         "median_dd_months",
         "median_dd_missing_months",
     }
+)
+ARCHIVE_RATIOS = (
+    "return_pct",
+    "median_monthly_pnl_pct",
+    "max_drawdown_pct",
+    "median_monthly_drawdown_pct",
+    "sharpe",
+    "sortino",
+    "sharpe_status",
+    "sortino_status",
 )
 MAIN_COLUMNS = (
     "id",
@@ -49,20 +64,9 @@ MAIN_COLUMNS = (
     "exchange_tp_pct",
     "global_tp_pct",
     "buy_floor_pct",
-    "total_pnl",
-    "return_pct",
-    "median_monthly_pnl_pct",
-    "max_drawdown_pct",
-    "median_monthly_drawdown_pct",
-    "profit_factor",
-    "profit_factor_status",
-    "median_monthly_profit_factor",
-    "monthly_net_pnl_ratio",
-    "net_profit_closed",
-    "net_loss_closed",
-    "unrealized_gross",
+    *ARCHIVE_RATIOS,
 )
-MAIN_DEFAULT_COLUMNS = MAIN_COLUMNS[:12]
+MAIN_DEFAULT_COLUMNS = MAIN_COLUMNS[:10]
 MAIN_TABLE_ROW_HEIGHT = 35
 MAIN_TABLE_DOUBLE_CLICK_JS = """
 export default function(component) {
@@ -98,65 +102,31 @@ MAIN_TABLE_DOUBLE_CLICK = st.components.v2.component(
     "grid_native_table_double_click_v1", js=MAIN_TABLE_DOUBLE_CLICK_JS
 )
 METHODS = """
-**PnL, %** — чистый PnL, делённый на пик spent и умноженный на 100.
-В месячной строке используются PnL и пик spent этого месяца.
-**Максимальная просадка, %** — сохранённая максимальная денежная просадка за всю
-историю, делённая на пик spent за всю историю. Например, 200 USDT просадки при
-пике spent 1 000 USDT — это 20%. Стартовый баланс в этой модели не задан.
-При нулевой базе процент отсутствует.
+**PnL, %** показывает чистый результат после комиссий относительно максимальной
+одновременной стоимости открытых покупок (пика spent). Месячный процент использует
+PnL и пик spent того же месяца. Накопленный процент в месячной таблице использует
+PnL и пик spent с начала истории по конец месяца. Стартовый депозит не задавался.
+При нулевом пике процент не определён.
 
-**Медианный месячный PnL, %** — медиана отдельных месячных PnL / пик spent
-того же месяца × 100. Берём только полные календарные месяцы UTC; месяцы с
-нулевым пиком spent не имеют определённого процента и пропускаются. Это
-невзвешенная медиана: у каждого доступного месяца одинаковый вес.
-**Медианный месячный PF закрытий** — медиана доступных PF полных месяцев. PF считается
-по чистым результатам закрытых позиций после обеих комиссий; месяцы без
-убыточных закрытий или без закрытий пропускаются. Число учтённых и пропущенных
-месяцев показано отдельно. При чётном числе месяцев берём среднее двух
-центральных значений. Медианы относятся ко всей истории выбранной области,
-даже если в основной таблице выбран отдельный месяц.
-**PF закрытых позиций** делит сумму прибыльных закрытий после обеих комиссий
-на сумму убыточных. При отсутствии убыточных закрытий он не определён.
-Обычный SELL по TP монеты всегда прибыльный в этой модели; отрицательная
-переоценка незакрытых позиций остаётся в общем PnL и в этот PF не входит.
-**Прибыль / убыток полных месяцев по общему PnL** — сумма положительных
-изменений чистого PnL за полные месяцы UTC, делённая на сумму модулей
-отрицательных. Открытые позиции переоцениваются по последней цене, поэтому этот
-показатель охватывает их убытки; он не является стандартным PF закрытых сделок.
-Если убыточных полных месяцев нет, отношение не определено. Рядом показано
-число прибыльных и убыточных месяцев.
-**Месячная просадка** — наибольшее за месяц отставание чистого накопленного
-PnL от его исторического максимума, включая максимумы предыдущих месяцев.
-Например, при прежнем максимуме 100 и пути 80 → 70 → 90 это 30 USDT.
-Процент — от пика spent этого месяца. Подробный расчёт измеряет её по всем
-O/H/L/C и после общих продаж, до сокращения графиков. Медиана использует
-только полные месяцы UTC с определённым процентом. До расчёта — «Ещё не рассчитано».
+**Максимальная просадка, %** показывает наибольшее отставание чистого PnL от его
+исторического максимума относительно пика spent за рассматриваемый период.
+Для месячной просадки исторический максимум PnL переносится между месяцами.
+Подробный расчёт учитывает все точки O/H/L/C и общие продажи до сокращения графика.
+На подробных траекториях для PnL, spent и текущей просадки используется одна база —
+пик spent за всю историю выбранного портфеля или биржи.
 
-**Откуда USDT без стартового баланса.** Стоимость покупки — цена в USDT,
-умноженная на минимальный допустимый лот пары. Покупки не ограничены балансом;
-spent показывает стоимость открытых покупок, пик spent — её одновременный
-максимум. Например, для лота 1 монета: покупка по 100 и продажа по 110 дают
-10 USDT до комиссий и 9,58 USDT после комиссий 0,20 + 0,22. Стартовый баланс
-ограничивал бы доступность покупок, но для расчёта стоимости сделок не нужен.
-Пик spent не включает комиссии и не является заданным стартовым депозитом.
+**Медианы** используют полные календарные месяцы UTC с определённым значением
+показателя. Каждый месяц имеет одинаковый вес. При чётном числе месяцев берём
+среднее двух центральных значений. Медианы охватывают всю историю выбранной области.
+Месячные просадки появляются после подробного расчёта конфигурации.
 
-**Sharpe**: берём изменения чистого PnL в USDT за полные календарные месяцы UTC,
-находим среднее и делим его на выборочное стандартное отклонение всех этих
-месячных результатов. **Sortino** использует то же среднее, но в знаменателе —
-корень из суммы квадратов отрицательных месячных PnL, делённой на общее число
-месяцев, включая положительные и нулевые. Оба результата умножаются на √12.
-Безрисковая ставка и целевой результат — ноль.
-
-В месячных строках Sharpe/Sortino накоплены от начала истории до конца строки.
-Неполные месяцы входят в финансовые итоги, но исключены из выборки этих
-коэффициентов. При менее чем двух полных месяцах, нулевом разбросе для Sharpe
-или отсутствии отрицательных месяцев для Sortino значение отсутствует;
-причина указана в столбце статуса. Это коэффициенты по месячному PnL,
-а не по доходности заданного стартового капитала.
-
-Месячные графики используют сохранённые месячные результаты. Кнопка подробного
-расчёта воспроизводит только выбранную конфигурацию и добавляет траекторию
-и месячные просадки после точной сверки с исходным прогоном.
+**Sharpe и Sortino** используют месячные изменения чистого PnL за полные месяцы UTC.
+Для Sharpe среднее делится на выборочное стандартное отклонение. Для Sortino
+среднее делится на корень из суммы квадратов отрицательных изменений, поделённой
+на число всех месяцев выборки. Годовой множитель — √12, безрисковая ставка
+и целевая доходность — ноль. В месячных строках коэффициенты накоплены до конца
+выбранного месяца. Для расчёта необходимы минимум два полных месяца и ненулевой
+знаменатель.
 """
 
 
@@ -171,8 +141,6 @@ def view(path: str, identity: Any, venue: str, period: str) -> list[data.Row]:
     medians = median_index(path, identity)
     for row in rows:
         row.update(medians[str(row["id"])][venue])
-        status = row["monthly_net_pnl_ratio_status"]
-        row["monthly_net_pnl_ratio_status"] = data.STATUS.get(str(status), str(status))
     return rows
 
 
@@ -190,12 +158,16 @@ def configuration(
     return data.read_configuration(archive(path, identity), config_id)
 
 
-def dataframe(rows: list[data.Row], columns: list[str]) -> pd.DataFrame:
+def dataframe(
+    rows: list[data.Row], columns: list[str], fields: dict[str, data.Column] = data.BY_KEY
+) -> pd.DataFrame:
     display: dict[str, Any] = {}
     for key in columns:
-        spec = data.BY_KEY[key]
+        spec = fields[key]
         values = [row.get(key) for row in rows]
-        if key in ("exchange_tp_pct", "global_tp_pct"):
+        if key in ("exchange_tp_pct", "global_tp_pct") and (
+            fields is data.BY_KEY or fields is shortlist.BY_KEY
+        ):
             display[key] = ["выкл." if value is None else f"{float(value):g}%" for value in values]
         elif spec.kind == "number":
             display[key] = pd.array(
@@ -209,17 +181,21 @@ def dataframe(rows: list[data.Row], columns: list[str]) -> pd.DataFrame:
     return pd.DataFrame(display)
 
 
-def column_config(columns: list[str]) -> dict[str, Any]:
+def column_config(
+    columns: list[str], fields: dict[str, data.Column] = data.BY_KEY
+) -> dict[str, Any]:
     config: dict[str, Any] = {}
     for key in columns:
-        spec = data.BY_KEY[key]
-        if key in ("exchange_tp_pct", "global_tp_pct"):
+        spec = fields[key]
+        if key in ("exchange_tp_pct", "global_tp_pct") and (
+            fields is data.BY_KEY or fields is shortlist.BY_KEY
+        ):
             config[key] = st.column_config.TextColumn(spec.label)
         elif spec.kind == "number":
             config[key] = st.column_config.NumberColumn(
                 spec.label,
                 format="%.0f%%"
-                if key == "buy_floor_pct"
+                if key == "buy_floor_pct" and fields is data.BY_KEY
                 else ("%.0f" if key in INTEGER_COLUMNS else "%.6f"),
             )
         elif spec.kind == "date":
@@ -264,11 +240,23 @@ def monthly_chart(
     return cast(alt.Chart, chart.properties(title=title, height=240))
 
 
-def open_double_clicked_configuration(config_id: object, rows: list[data.Row], venue: str) -> bool:
+def open_double_clicked_configuration(
+    config_id: object, rows: list[data.Row], venue: str, period: str | None = None
+) -> bool:
     if type(config_id) is not str or config_id not in {str(row["id"]) for row in rows}:
         return False
-    st.session_state["detail_scope"] = venue
-    st.query_params["config"] = config_id
+    if period is None:
+        st.session_state["detail_scope"] = venue
+        st.query_params["config"] = config_id
+    else:
+        context = {
+            key: st.query_params[key]
+            for key in ("group", "order", "units")
+            if key in st.query_params
+        }
+        st.query_params.from_dict(
+            {**context, "config": config_id, "scope": venue, "period": period}
+        )
     return True
 
 
@@ -282,39 +270,27 @@ def show_leader_shortcut(row: data.Row, key: str) -> None:
 
 
 def show_medians(row: data.Row) -> None:
-    columns = st.columns(4)
+    columns = st.columns(2)
     for container, key in zip(
         columns,
         (
             "median_monthly_pnl_pct",
             "median_monthly_drawdown_pct",
-            "median_monthly_profit_factor",
-            "monthly_net_pnl_ratio",
         ),
         strict=True,
     ):
-        value = metric_text(row[key], " %" if key.endswith("_pct") else "")
+        value = metric_text(row[key], " %")
         if key == "median_monthly_drawdown_pct" and row[key] is None:
             value = str(row["median_drawdown_status"])
-        if key == "median_monthly_profit_factor" and row[key] is None:
-            value = "Не определён"
-        if key == "monthly_net_pnl_ratio" and row[key] is None:
-            status = str(row["monthly_net_pnl_ratio_status"])
-            value = data.STATUS.get(status, status)
         container.metric(data.BY_KEY[key].label, value)
     st.caption(
         f"Полных месяцев UTC: {row['full_months']}. "
         f"PnL: учтено {row['median_pnl_months']}, пропущено {row['median_pnl_missing_months']}. "
-        f"PF: учтено {row['median_pf_months']}, пропущено {row['median_pf_missing_months']}. "
         + (
             f"Просадка: учтено {row['median_dd_months']}, "
             f"пропущено {row['median_dd_missing_months']}."
             if row.get("median_dd_months") is not None
             else "Просадка: ещё не рассчитано."
-        )
-        + (
-            f" Прибыльных/убыточных полных месяцев: "
-            f"{row['positive_pnl_months']}/{row['negative_pnl_months']}."
         )
     )
 
@@ -573,7 +549,9 @@ def detail_progress(path: str, identity: Any, config_id: str) -> None:
             st.rerun()
 
 
-def trajectory_chart(rows: list[dict[str, Any]], kind: str, title: str) -> alt.Chart:
+def trajectory_chart(
+    rows: list[dict[str, Any]], kind: str, title: str, peak_spent: Fraction
+) -> alt.Chart:
     records = []
     for row in rows:
         fields = (
@@ -593,7 +571,7 @@ def trajectory_chart(rows: list[dict[str, Any]], kind: str, title: str) -> alt.C
                 {
                     "time": moment,
                     "order": row["detail"]["orders"][order],
-                    "value": float(Fraction(value)),
+                    "value": float(100 * Fraction(value) / peak_spent),
                 }
             )
     points = pd.DataFrame(records).drop_duplicates("order").sort_values("order")
@@ -604,11 +582,11 @@ def trajectory_chart(rows: list[dict[str, Any]], kind: str, title: str) -> alt.C
         .mark_line()
         .encode(
             x=alt.X("time:T", title="Месяц (UTC)", axis=alt.Axis(format="%Y-%m")),
-            y=alt.Y("value:Q", title="USDT"),
+            y=alt.Y("value:Q", title="Доля пика spent за всю историю, %"),
             order="order:Q",
             tooltip=[
                 alt.Tooltip("time:T", title="Время UTC", format="%Y-%m-%d %H:%M:%S"),
-                alt.Tooltip("value:Q", title="USDT", format=",.6f"),
+                alt.Tooltip("value:Q", title="Доля пика spent за всю историю, %", format=",.6f"),
             ],
         )
         .properties(title=title, height=280),
@@ -638,26 +616,36 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
         [first], ["step_pct", "tp_pct", "exchange_tp_pct", "global_tp_pct", "buy_floor_pct"]
     )
     st.caption(" · ".join(f"{data.BY_KEY[key].label}: {params.iloc[0][key]}" for key in params))
+    with st.expander("Стратегия и правила"):
+        st.write(
+            f"Покупки идут минимальными допустимыми лотами пары. Шаг сетки — "
+            f"{params.iloc[0]['step_pct']}%, нижняя граница — {params.iloc[0]['buy_floor_pct']}% "
+            "от основы сетки. Лимит BUY округляется вниз до шага цены. Покупка "
+            "исполняется по цене лимита, когда наблюдаемая цена опускается строго ниже."
+        )
+        st.write(
+            f"После покупок движок заново считает среднюю цену всей позиции. "
+            f"Цель продажи — на {params.iloc[0]['tp_pct']}% выше средней, с округлением вверх "
+            "до шага цены. Если рынок поднимается строго выше цели, позиция продаётся целиком "
+            "по цене лимита. Комиссия составляет 0,2% при покупке и 0,2% при продаже."
+        )
+        st.write(
+            f"Биржевой TP — {params.iloc[0]['exchange_tp_pct']}. Глобальный TP — "
+            f"{params.iloc[0]['global_tp_pct']}. После сделок отдельных монет движок "
+            "проверяет включённые цели: сначала портфель, затем биржи. Цель достигнута, "
+            "когда чистый результат цикла с учётом комиссии закрытия достигает заданной "
+            "доли от пика spent этого цикла. Открытые остатки на конце истории "
+            "оцениваются по последней цене."
+        )
     venue = st.selectbox(
         "Детализация",
         tuple(monthly),
         key="detail_scope",
         format_func=lambda name: "Весь портфель" if name == "total" else name.upper(),
     )
-    show_medians(overall[tuple(monthly).index(venue)])
     selected = overall[tuple(monthly).index(venue)]
-    pf = (
-        metric_text(selected["profit_factor"])
-        if selected["profit_factor"] is not None
-        else str(selected["profit_factor_status"])
-    )
-    st.caption(
-        "За всю историю выбранной области: "
-        f"PF закрытий {pf}; прибыль закрытий {metric_text(selected['net_profit_closed'])} USDT; "
-        f"убыток закрытий {metric_text(selected['net_loss_closed'])} USDT; "
-        f"открытый PnL до комиссий {metric_text(selected['unrealized_gross'])} USDT; "
-        f"общий чистый PnL {metric_text(selected['total_pnl'])} USDT."
-    )
+    show_medians(selected)
+    st.caption(f"PnL / пик spent за всю историю {metric_text(selected['return_pct'], ' %')}.")
     detail_progress(path, identity, config_id)
     intent = st.session_state.get("confirm_detail_intent")
     if intent and intent["config_id"] == config_id:
@@ -670,33 +658,30 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
         if not rows:
             st.info("За выбранный период биржи нет месячных записей.")
         else:
-            columns = [
-                "month",
-                "total_pnl",
-                "return_pct",
-                "pnl_cumulative",
-                "cumulative_return_pct",
-            ]
-            columns += [
-                column.key
-                for column in data.COLUMNS
-                if column.key in rows[0]
-                and column.key
-                not in (
-                    *columns,
-                    "ordinal",
-                    "id",
-                    "scope",
-                    "step_pct",
-                    "tp_pct",
-                    "exchange_tp_pct",
-                    "global_tp_pct",
-                    "buy_floor_pct",
+            from scripts.results_shortlist_detail import equity_chart, equity_points
+
+            points = equity_points(
+                [{"month": record["month"], "net_usdt": record["total_pnl"]} for record in rows],
+                dict(selected),
+            )
+            if points and any(value is not None for _, value in points):
+                st.markdown("**Equity · накопленный чистый результат, %**")
+                st.altair_chart(equity_chart({"Архивный прогон": points}), width="stretch")
+                st.caption(
+                    "Старт — 0%. Каждая точка показывает накопленный результат с комиссиями "
+                    "и переоценкой открытых позиций на последнее наблюдение месяца. База всех "
+                    "точек — пик spent за историю выбранной биржи или портфеля."
                 )
+            else:
+                st.caption("При нулевом пике spent процент для Equity не определён.")
+            columns = [
+                key
+                for key in ("month", "cumulative_return_pct", *ARCHIVE_RATIOS, "complete_month")
+                if key in rows[0]
             ]
             st.caption(
-                f"{len(rows)} месяцев. PnL — за месяц; Sharpe/Sortino — накопленные. "
-                "Неполные месяцы отмечены в таблице."
+                f"{len(rows)} месяцев. PnL показан в процентах от пика spent. "
+                "Sharpe и Sortino накоплены до конца месяца. Неполные месяцы отмечены в таблице."
             )
             st.dataframe(
                 dataframe(rows, columns),
@@ -706,29 +691,22 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
                 height=330,
                 key="configuration_months",
             )
-            st.download_button(
-                "Месяцы: CSV с точными значениями",
-                data.exact_csv(rows, columns),
-                file_name=f"grid-{config_id}-{venue}-monthly.csv",
-                mime="text/csv",
-                on_click="ignore",
-            )
             charts: tuple[tuple[tuple[str, ...], str, bool], ...] = (
-                (("pnl_cumulative",), "Накопленный чистый PnL, USDT", False),
-                (("total_pnl",), "Чистый PnL за месяц, USDT", True),
-                (("spent", "peak_spent"), "Spent: конец и максимум месяца, USDT", False),
+                (
+                    ("cumulative_return_pct",),
+                    "Накопленный PnL / пик spent к концу месяца, %",
+                    False,
+                ),
                 (("return_pct",), "PnL месяца / пик spent месяца, %", True),
                 (("sharpe", "sortino"), "Накопленные Sharpe / Sortino", False),
-                (("profit_factor",), "Profit factor за месяц", False),
             )
             if detailed is not None:
                 charts += (
-                    (("max_drawdown",), "Максимальная просадка, достигнутая в месяце, USDT", True),
                     (("max_drawdown_pct",), "Месячная просадка / пик spent месяца, %", True),
                 )
             for start in range(0, len(charts), 2):
                 for container, (keys, title, bars) in zip(
-                    st.columns(2), charts[start : start + 2], strict=True
+                    st.columns(min(2, len(charts) - start)), charts[start : start + 2], strict=True
                 ):
                     with container:
                         st.altair_chart(
@@ -741,61 +719,26 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
                     "Подробная траектория: начало, конец и экстремумы каждого интервала "
                     "в исходном порядке. Торговые расчёты и просадки используют все события."
                 )
-                if series:
+                peak = Fraction(cast(Any, selected["peak_spent"]))
+                if series and peak == 0:
+                    st.info("Пик spent равен нулю. Проценты для траектории не определены.")
+                elif series:
                     for kind, title in (
                         ("pnl", "Чистый накопленный PnL"),
                         ("spent", "Стоимость открытых покупок — spent"),
                         ("dd", "Текущая просадка от исторического максимума PnL"),
                     ):
                         st.altair_chart(
-                            trajectory_chart(series, kind, title), width="stretch", height=340
+                            trajectory_chart(series, kind, title, peak), width="stretch", height=340
                         )
     with total_tab:
-        columns = [
-            "scope",
-            *[
-                key
-                for key in data.DEFAULT_COLUMNS
-                if key
-                not in (
-                    "id",
-                    "step_pct",
-                    "tp_pct",
-                    "exchange_tp_pct",
-                    "global_tp_pct",
-                    "buy_floor_pct",
-                )
-            ],
-        ]
-        columns += [
-            column.key
-            for column in data.COLUMNS
-            if column.key in first
-            and column.key
-            not in (
-                *columns,
-                "ordinal",
-                "id",
-                "step_pct",
-                "tp_pct",
-                "exchange_tp_pct",
-                "global_tp_pct",
-                "buy_floor_pct",
-            )
-        ]
+        columns = ["scope", *(key for key in ARCHIVE_RATIOS if key in first)]
         st.dataframe(
             dataframe(overall, columns),
             column_config=column_config(columns),
             hide_index=True,
             width="stretch",
             key="configuration_totals",
-        )
-        st.download_button(
-            "Итоги: CSV с точными значениями",
-            data.exact_csv(overall, columns),
-            file_name=f"grid-{config_id}-totals.csv",
-            mime="text/csv",
-            on_click="ignore",
         )
     with method_tab:
         st.markdown(METHODS)
@@ -809,23 +752,12 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
             pair_rows = [
                 data._row(dict(row, id=row["config_id"]), i) for i, row in enumerate(pairs)
             ]
+            for row in pair_rows:
+                # All markets have the same quote; retain the venue and base for identification.
+                row["source_id"] = str(row["source_id"]).partition("/")[0]
             query = st.text_input("Найти пару", key="detail_pair_search").strip().casefold()
             pair_rows = [row for row in pair_rows if query in str(row["source_id"]).casefold()]
-            columns = [
-                "source_id",
-                "total_pnl",
-                "return_pct",
-                "max_drawdown_pct",
-                "spent",
-                "peak_spent",
-                "fees",
-                "buy_count",
-                "sell_count",
-                "open_qty",
-                "last_price",
-                "last_price_ms",
-                "trade_hash",
-            ]
+            columns = ["source_id", "return_pct", "max_drawdown_pct", "last_price_ms"]
             st.caption(
                 f"Показано {len(pair_rows):,} из {len(pairs):,} пар. "
                 "Заголовки столбцов поддерживают сортировку."
@@ -837,27 +769,25 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
                 width="stretch",
                 height=520,
             )
-            st.download_button(
-                "Пары: CSV с точными значениями",
-                data.exact_csv(pair_rows, columns),
-                file_name=f"grid-{config_id}-{venue}-pairs.csv",
-                mime="text/csv",
-                on_click="ignore",
-            )
 
 
 def show_leaders(rows: list[data.Row]) -> None:
-    best, worst = data.leaders(rows)
+    ranked = [row for row in rows if row["return_pct"] is not None]
+    if not ranked:
+        st.info("Нет конфигураций с определённым PnL / пик spent за всю историю.")
+        return
+    # Archive rows are in canonical order, which also resolves exact ties.
+    best = max(ranked, key=lambda row: cast(Fraction, row["return_pct"]))
+    worst = min(ranked, key=lambda row: cast(Fraction, row["return_pct"]))
     for container, row, title in zip(
-        st.columns(2), (best, worst), ("Самый высокий PnL", "Самый низкий PnL"), strict=True
+        st.columns(2), (best, worst), ("Максимальный PnL, %", "Минимальный PnL, %"), strict=True
     ):
         with container:
-            st.metric(f"{title} · {row['id']}", metric_text(row["total_pnl"], " USDT"))
-            st.caption(f"PnL / пик spent: {metric_text(row['return_pct'], ' %')}")
-            show_leader_shortcut(row, f"total_pnl_leader_{title}_{row['id']}")
+            st.metric(f"{title} · {row['id']}", metric_text(row["return_pct"], " %"))
+            show_leader_shortcut(row, f"return_pct_leader_{title}_{row['id']}")
     st.caption(
-        "Максимум и минимум чистого PnL всего портфеля за всю историю среди всех "
-        "конфигураций. Фильтры таблицы на этот выбор не влияют."
+        "Сравнение по чистому PnL / пик spent портфеля за всю историю. "
+        "Учитываются все конфигурации с определённым процентом."
     )
 
 
@@ -891,8 +821,766 @@ def show_median_pnl_leaders(rows: list[data.Row]) -> None:
     )
 
 
+def table_controls(
+    rows: list[data.Row],
+    fields: dict[str, data.Column],
+    available: list[str],
+    options: tuple[str, ...],
+    defaults: tuple[str, ...],
+) -> tuple[list[data.Row], list[str]]:
+    def label(key: str) -> str:
+        return fields[key].label
+
+    # A connected session may still have filters or sorting from an older publication.
+    if "selected_filters" in st.session_state:
+        saved_filters = st.session_state["selected_filters"]
+        retained = [key for key in saved_filters if key in available]
+        if retained != saved_filters:
+            st.session_state["selected_filters"] = retained
+    if "sort_column" in st.session_state and st.session_state["sort_column"] not in available:
+        st.session_state["sort_column"] = available[0]
+
+    filters: list[tuple[str, str, data.Scalar, data.Scalar]] = []
+    with st.sidebar:
+        st.subheader("Фильтры")
+        selected = st.multiselect(
+            "Поля для фильтрации", available, format_func=label, key="selected_filters"
+        )
+        try:
+            for key in selected:
+                spec = fields[key]
+                choices = data.TEXT_OPERATORS if spec.kind == "text" else data.OPERATORS
+                op = st.selectbox(spec.label, choices, key="operator_" + key)
+                if op in ("Нет значения", "Есть значение"):
+                    filters.append((key, op, None, None))
+                    continue
+                text = st.text_input(
+                    "Значение",
+                    key="value_" + key,
+                    placeholder="2024-01-01" if spec.kind == "date" else None,
+                )
+                upper = st.text_input("До", key="upper_" + key) if op == "Между" else ""
+                if text.strip() and (op != "Между" or upper.strip()):
+                    filters.append(
+                        (
+                            key,
+                            op,
+                            data.parse_value(text, spec),
+                            data.parse_value(upper, spec) if op == "Между" else None,
+                        )
+                    )
+            filtered = data.filter_rows(rows, filters)
+        except (ValueError, TypeError) as error:
+            st.error(str(error))
+            st.stop()
+        st.divider()
+        sort_key = st.selectbox("Сортировать по", available, format_func=label, key="sort_column")
+        descending = st.checkbox("По убыванию", value=False, key="sort_descending")
+        visible_options = [key for key in options if key in available]
+        if "visible_columns" in st.session_state:
+            cleaned = [key for key in st.session_state["visible_columns"] if key in visible_options]
+            if cleaned != st.session_state["visible_columns"]:
+                st.session_state["visible_columns"] = cleaned or [
+                    key for key in defaults if key in visible_options
+                ]
+            default_columns: list[str] | None = None
+        else:
+            default_columns = [key for key in defaults if key in visible_options]
+        visible = st.multiselect(
+            "Столбцы таблицы",
+            visible_options,
+            default=default_columns,
+            format_func=label,
+            key="visible_columns",
+        )
+    filtered = data.sort_rows(filtered, sort_key, descending)
+    return filtered, visible
+
+
+def show_grid(
+    filtered: list[data.Row],
+    visible: list[str],
+    venue: str,
+    fields: dict[str, data.Column] = data.BY_KEY,
+    *,
+    leader_id: str = "",
+    control_id: str = "",
+    period: str | None = None,
+) -> None:
+    # Keep the native grid, including header sorting, resizing, search and scrolling.
+    # Its fixed ID column lets the double-click bridge follow browser-side sorting.
+    table_columns = ["id", *(key for key in visible if key != "id")]
+    settings = column_config(table_columns, fields)
+    settings["id"] = st.column_config.TextColumn(data.BY_KEY["id"].label, pinned=True)
+    if leader_id:
+        settings["role"] = st.column_config.TextColumn(fields["role"].label, width=142)
+    frame = dataframe(filtered, table_columns, fields)
+    if leader_id and not frame.empty:
+
+        def color_role(row: Any) -> list[str]:
+            is_winner = row["id"] == leader_id
+            is_control = row["id"] == control_id
+            styles = []
+            for column in row.index:
+                if is_control and (not is_winner or column == "role"):
+                    styles.append("background-color: #dbeafe; color: #173568")
+                elif is_winner:
+                    styles.append("background-color: #d1fae5; color: #124933")
+                else:
+                    styles.append("")
+            return styles
+
+        frame = frame.style.apply(color_role, axis=1)
+    with st.container(key="main_results_table"):
+        st.dataframe(
+            frame,
+            key="main_results_dataframe",
+            column_config=settings,
+            hide_index=True,
+            width="stretch",
+            height=(MAIN_TABLE_ROW_HEIGHT * (len(filtered) + 1) + 6) if leader_id else 640,
+            row_height=MAIN_TABLE_ROW_HEIGHT,
+            on_select="ignore",
+        )
+    event = MAIN_TABLE_DOUBLE_CLICK(
+        key="main_results_table_double_click",
+        data={
+            "config_ids": [str(row["id"]) for row in filtered],
+            "row_height": MAIN_TABLE_ROW_HEIGHT,
+        },
+        height=0,
+        on_open_config_id_change=lambda: None,
+        on_missing_config_id_change=lambda: None,
+    )
+    if event.missing_config_id:
+        st.warning("Верните столбец «Конфигурация» в таблицу, чтобы открыть строку двойным кликом.")
+    if event.open_config_id:
+        if open_double_clicked_configuration(event.open_config_id, filtered, venue, period):
+            st.rerun()
+        st.warning("Строка изменилась после выбора. Повторите двойной клик.")
+
+
+@st.cache_data(max_entries=2, show_spinner=False)
+def read_shortlist(path: str, stamp: data.Stamp, sha256: str) -> dict[str, Any]:
+    return shortlist.load(Path(path), sha256)
+
+
+def save_shortlist_selection() -> None:
+    st.query_params.from_dict(
+        {
+            "scope": st.session_state["shortlist_venue"],
+            "period": st.session_state["shortlist_period"],
+        }
+    )
+
+
+def shortlist_page(path: Path) -> None:
+    from scripts.results_shortlist_detail import show_detail
+
+    st.title("GRID — 10 лучших конфигураций")
+    try:
+        ranking_sha = os.environ["GRID_RESULTS_SHORTLIST_SHA256"]
+        ranking = read_shortlist(str(path), data.stamp(path), ranking_sha)
+    except (OSError, KeyError, TypeError, ValueError, zlib.error) as error:
+        st.error(f"Не удалось открыть публикацию первой десятки: {error}")
+        return
+    calendar = ranking["rows"][0]["monthly"]
+    venues = ["total", *sorted(set(calendar) - {"total"})]
+    venue = st.query_params.get("scope", "total")
+    period = st.query_params.get("period", "overall")
+    selected = st.query_params.get("config")
+    year_label = shortlist.period_label("overall", ranking["window"])
+    choices = {"overall": year_label, "history": "Вся история"}
+    if period in {r["month"] for r in calendar["total"]["olhc"]}:
+        st.info(
+            f"Ссылка на отдельный месяц открывает период «{year_label}». "
+            "Месяцы показаны в карточке."
+        )
+        period = "overall"
+        st.query_params.from_dict({**st.query_params.to_dict(), "period": period})
+    if venue not in venues or period not in choices:
+        st.warning("Выбранный период или биржа отсутствует в этой публикации.")
+        st.link_button("Открыть опубликованный период", "./")
+        return
+    if selected:
+        back = escape("?" + urlencode({"scope": venue, "period": period}), quote=True)
+        st.html(f'<a href="{back}" target="_self">← К десятке</a>')
+    else:
+        for key, value in (("shortlist_venue", venue), ("shortlist_period", period)):
+            if st.session_state.get(key) != value:
+                st.session_state[key] = value
+        left, right = st.columns(2)
+        left.selectbox(
+            "Результат",
+            venues,
+            key="shortlist_venue",
+            on_change=save_shortlist_selection,
+            format_func=lambda v: "Весь портфель" if v == "total" else v.upper(),
+        )
+        right.selectbox(
+            "Период",
+            list(choices),
+            key="shortlist_period",
+            on_change=save_shortlist_selection,
+            format_func=choices.__getitem__,
+        )
+    report = ranking
+    label = year_label
+    if period == "history":
+        history_path = os.environ.get("GRID_RESULTS_HISTORY")
+        if not history_path:
+            st.info("Итоги всей истории для этой десятки готовятся.")
+            return
+        try:
+            report = read_shortlist(
+                history_path,
+                data.stamp(Path(history_path)),
+                os.environ["GRID_RESULTS_HISTORY_SHA256"],
+            )
+            if report["ranking_publication_sha256"] != ranking_sha:
+                raise ValueError("История относится к другой десятке конфигураций")
+            first = pd.Timestamp(report["history_start_ms"], unit="ms", tz="UTC")
+            last = pd.Timestamp(report["history_end_exclusive_ms"] - 1, unit="ms", tz="UTC")
+            label = f"Вся история · {first:%d.%m.%Y} — {last:%d.%m.%Y}"
+        except (OSError, KeyError, TypeError, ValueError, zlib.error) as error:
+            st.error(f"Не удалось открыть всю историю: {error}")
+            return
+    profiles = {row["id"]: row for row in report["rows"]}
+    if selected and selected not in profiles:
+        st.warning("Эта конфигурация не входит в опубликованную десятку.")
+        return
+    control_id = ranking["control_id"]
+    records = (profiles[selected] if selected else report["rows"][0])["monthly"][venue]["olhc"]
+    if note := shortlist.coverage_note(records, "overall", report["window"]):
+        st.info(note)
+    if selected:
+        show_detail(
+            profiles[selected],
+            control_id=control_id,
+            scope=venue,
+            period_label=label,
+            start_label=shortlist.month_label(report["window"][0]),
+            ranking_label=year_label.lower(),
+        )
+        return
+    scope_name = "Весь портфель" if venue == "total" else venue.upper()
+    st.caption(f"{scope_name} · {label} UTC · пустой старт")
+    if not records:
+        st.info("В выбранном периоде у этой биржи нет наблюдений.")
+        return
+    st.write(
+        "PnL показан в процентах от пика одновременно вложенных средств (spent) "
+        "за выбранный период. Для месячной медианы у каждого месяца свой пик."
+    )
+    st.caption(
+        "Доли прибыльных месяцев и месяцев выше +10% рассчитаны по полным месяцам "
+        "выбранной области. Месяц засчитывается при выполнении условия в обоих порядках цен. "
+        "Пустая ячейка означает, что показатель не определён."
+    )
+    st.caption(
+        f"Места и отметка лидера — за {year_label.lower()}, по всему портфелю с пустого старта. "
+        "Зелёный — лидер. Голубой — контроль."
+    )
+    leader_id = report["rows"][0]["id"]
+    if control_id not in profiles:
+        st.caption(f"Контроль занимает место {report['control_rank']} в общем рейтинге.")
+    rows = shortlist.table_rows(report, venue, "overall")
+    columns = tuple(shortlist.BY_KEY)
+    filtered, visible = table_controls(rows, shortlist.BY_KEY, list(columns), columns, columns[:9])
+    st.caption(
+        f"Показано {len(filtered)} из 10. Двойной клик открывает карточку за выбранный период."
+    )
+    if not visible:
+        st.info("Выберите столбцы таблицы в боковой панели.")
+        return
+    # Keep the role column visible even if all optional columns are hidden.
+    visible = list(dict.fromkeys(["role", *visible]))
+    show_grid(
+        filtered,
+        visible,
+        venue,
+        shortlist.BY_KEY,
+        leader_id=leader_id,
+        control_id=control_id,
+        period=period,
+    )
+
+
+@st.cache_resource(max_entries=1, show_spinner="Проверяем публикацию…")
+def accounting_publication(
+    path: str, stamp: tuple[data.Stamp, data.Stamp], checksum: str | None = None
+) -> Any:
+    from scripts.results_accounting import Publication, open_publication, verified
+
+    publication = Path(path)
+    if checksum is not None:
+        return Publication(verified(publication, checksum))
+    return open_publication(publication)
+
+
+@st.cache_resource(max_entries=1, show_spinner="Читаем финансовые итоги…")
+def accounting_rows(
+    path: str,
+    stamp: tuple[data.Stamp, data.Stamp],
+    profit_stamps: tuple[int, ...],
+    matrix_peak_jobs: tuple[str, ...],
+    group: str,
+    period: str,
+    order: str,
+    scope: str,
+    units: str,
+) -> list[data.Row]:
+    from scripts.results_accounting import base_free_peak, base_free_peaks, display_rows
+    from scripts.results_accounting_view import table_row
+
+    pub = accounting_publication(path, stamp)
+    rows: list[data.Row] = []
+    for source_group in ("matrix", "shortlist") if group == "all" else (group,):
+        if source_group == "shortlist":
+            peaks = base_free_peaks(pub, period, order, scope)
+        else:
+            peaks = {
+                cid: peak
+                for cid in matrix_peak_jobs
+                if (peak := base_free_peak(pub, source_group, period, order, scope, cid))
+                is not None
+            }
+        rows.extend(
+            table_row(row, units, peaks.get(row["config_id"]))
+            for row in display_rows(pub, source_group, period, order, scope)
+        )
+    return rows
+
+
+@st.cache_data(show_spinner=False, max_entries=24)
+def limit_shortlist(path: str, sha256: str, period: str, scope: str) -> dict[str, Any]:
+    from scripts.results_accounting import Publication, verified
+
+    return Publication(verified(Path(path), sha256)).shortlist_report(period, scope)
+
+
+def accounting_card(
+    pub: Any,
+    *,
+    group: str,
+    period: str,
+    scope: str,
+    order: str,
+    units: str,
+    cid: str,
+    report: dict[str, Any] | None = None,
+) -> None:
+    from scripts import results_accounting
+    from scripts import results_accounting_view as av
+    from scripts.results_shortlist_detail import comparative_summary
+    from scripts.results_shortlist_strategy import strategy_rules
+
+    limit_orders = pub.manifest.get("execution_model") == "limit_orders_v1"
+    fields = av.fields(units)
+    profile = None
+    parameters = pub.manifest.get("leader_parameters")
+    try:
+        raw = results_accounting.display_row(pub, group, period, order, scope, cid)
+    except (KeyError, ValueError):
+        st.error("Этой конфигурации нет в выбранном наборе.")
+        return
+    st.subheader(f"Конфигурация {cid}")
+    if report is not None:
+        profile = next(p for p in report["rows"] if p["id"] == cid)
+        if profile["bindings"][order]["trade_hash"] != raw["trade_hash"]:
+            raise ValueError("Сделки опубликованной десятки и карточки различаются.")
+        st.caption(f"Место {profile['rank']} в годовой десятке портфеля")
+        parameters = profile["parameters"]
+    elif parameters is not None and parameters.get("id") != cid:
+        raise ValueError("Описание стратегии привязано к другой конфигурации.")
+    if parameters is not None:
+        with st.expander("Стратегия и правила"):
+            if pub.manifest.get("crossing_policy") == "distinct_float32":
+                rules = strategy_rules(parameters, limit_orders=True, strict_crossing=True)
+            elif limit_orders:
+                rules = strategy_rules(parameters, limit_orders=True)
+            else:
+                rules = strategy_rules(parameters)
+            for title, body in rules:
+                st.markdown(f"**{title}**\n\n{body}")
+    else:
+        st.caption(
+            "Минимальный лот пары. Комиссия каждой стороны — 0,2%. После обычных "
+            "сделок проверяются глобальный и биржевые TP."
+        )
+    if limit_orders:
+        st.caption(f"Открытых позиций на конец периода · {raw['open_positions']}")
+        st.caption(
+            "При общем TP выставляется фиксированный LIMIT SELL. До исполнения монеты "
+            "остаются в позиции. При замене SELL монеты освобождаются после отмены "
+            "и переходят в used после принятия нового ордера."
+        )
+    projected = av.table_row(raw, units)
+    detail_cols = [
+        k
+        for k in dict.fromkeys([*av.profit_columns(units), *fields])
+        if k != "id" and k not in av.BALANCE_COLUMNS and (k != "profit_30d" or units == "usdt")
+    ]
+    if raw.get("profit_closed") is None:
+        st.caption(
+            "Для этой строки сумма прибыльных закрытий P не подтверждена в архиве. "
+            "Поля P оставлены пустыми."
+        )
+    st.dataframe(
+        dataframe([projected], detail_cols, fields),
+        column_config=column_config(detail_cols, fields),
+        hide_index=True,
+        width="stretch",
+    )
+    lo, hi = int(raw["start_ms"]), int(raw["end_ms"])
+    if lo < hi:
+        obs_start, obs_end = pd.to_datetime([lo, hi - 1], unit="ms", utc=True)
+        st.caption(
+            f"Доступные наблюдения · {obs_start:%d.%m.%Y %H:%M} — {obs_end:%d.%m.%Y %H:%M} UTC"
+        )
+    for denom, label in (
+        ("spent_max", "Пик spent равен"),
+        ("spent_median", "Медиана spent равна"),
+        ("spent_mean", "Средний spent равен"),
+    ):
+        if raw.get(denom) is not None and not Fraction(raw[denom]):
+            st.caption(f"{label} нулю. Проценты от этой базы не определены.")
+    compare = st.checkbox("Сравнить оба порядка цен по месяцам", value=group == "shortlist")
+    paths = {order: (pub.months(group, period, order, scope, cid), raw)}
+    if compare:
+        other = "olhc" if order == "ohlc" else "ohlc"
+        paths[other] = (
+            pub.months(group, period, other, scope, cid),
+            pub.row(group, period, other, scope, cid),
+        )
+    primary_charts = av.monthly_results(paths, units)
+    free_peak = results_accounting.base_free_peak(pub, group, period, order, scope, cid)
+    av.spot_balance_table(raw, units, free_peak)
+    av.financial_charts(pub, group, period, order, scope, cid, raw, units, primary=primary_charts)
+    if profile is not None:
+        with st.expander("Итоги десятки для обоих порядков цен"):
+            st.dataframe(
+                comparative_summary(profile, scope, units), hide_index=True, width="stretch"
+            )
+            st.caption(
+                "Средняя и медианная доходность рассчитаны по полным месяцам UTC с "
+                "определённым процентом. Доля учтённых месяцев — от всех полных месяцев."
+            )
+
+
+def accounting_leader_page(pub: Any) -> None:
+    from scripts import results_accounting_view as av
+    from scripts.results_shortlist_detail import ORDERS
+
+    group, period = "shortlist", "overall"
+    cid = pub.manifest["leader_parameters"]["id"]
+    if list(pub.ordinals[group]) != [cid]:
+        raise ValueError("Главная карточка должна содержать одну заявленную конфигурацию.")
+    first, end = map(int, pub.manifest["window_utc_ms"][period])
+    start_day = pd.Timestamp(first, unit="ms", tz="UTC")
+    last_day = pd.Timestamp(end - 1, unit="ms", tz="UTC")
+    st.title("GRID — результаты бэктеста")
+    st.caption(
+        f"{start_day:%d.%m.%Y} — {last_day:%d.%m.%Y} UTC · "
+        "Строгое пересечение LIMIT-цены · пустой старт"
+    )
+    st.markdown("**Средний месячный RP портфеля**")
+    orders = ("ohlc", "olhc")
+    rows = {order: pub.row(group, period, order, "total", cid) for order in orders}
+    for column, (order, row) in zip(st.columns(2), rows.items(), strict=True):
+        rate = 100 * Fraction(row["rp"]) / (12 * Fraction(row["spent_max"]))
+        column.metric(ORDERS[order], f"{float(rate):.2f}%".replace(".", ","))
+    st.caption("Годовой чистый RP после обеих комиссий делится на 12 и на годовой пик spent.")
+
+    st.markdown("**Максимальная просадка портфеля**")
+    for column, (order, row) in zip(st.columns(2), rows.items(), strict=True):
+        drawdown = av.money(row.get("max_drawdown"), Fraction(row["spent_max"]), "pct")
+        value = "—" if drawdown is None else f"{float(drawdown):.2f}%".replace(".", ",")
+        column.metric(ORDERS[order], value)
+    st.caption(
+        "Наибольшее падение чистого накопленного PnL от предыдущего максимума, "
+        "в процентах от пика spent за год."
+    )
+
+    scopes = {"total": "Весь портфель", **{v: v.upper() for v in pub.manifest["venues"]}}
+    scope_col, order_col, units_col = st.columns(3)
+    scope = scope_col.selectbox("Результат", list(scopes), format_func=scopes.__getitem__)
+    order = order_col.selectbox("Порядок цен", orders, format_func=ORDERS.__getitem__)
+    units = units_col.selectbox("Единицы", list(av.UNITS), format_func=av.UNITS.__getitem__)
+    accounting_card(pub, group=group, period=period, scope=scope, order=order, units=units, cid=cid)
+
+
+def accounting_page(path: Path) -> None:
+    from scripts import results_accounting
+    from scripts import results_accounting_view as av
+    from scripts.results_shortlist_detail import ORDERS
+
+    # A source reload may leave instances of the previous reader in Streamlit's resource cache.
+    stamp = (data.stamp(path), data.stamp(Path(results_accounting.__file__)))
+    pub = accounting_publication(str(path), stamp)
+    manifest = pub.manifest
+    limit_orders = manifest.get("execution_model") == "limit_orders_v1"
+    scopes = {"total": "Весь портфель", **{v: v.upper() for v in manifest["venues"]}}
+    options = {
+        "group": av.GROUPS,
+        "period": av.PERIODS,
+        "scope": scopes,
+        "order": ORDERS,
+        "units": av.UNITS,
+    }
+    selection = {k: st.query_params.get(k, next(iter(v))) for k, v in options.items()}
+    group = selection["group"]
+    cid = st.query_params.get("config")
+    if cid and group == "all":
+        group = "shortlist" if cid in pub.ordinals["shortlist"] else "matrix"
+    if "order" not in st.query_params and group != "shortlist":
+        selection["order"] = "ohlc"
+    if any(value not in options[k] for k, value in selection.items()):
+        st.error("Ссылка содержит неизвестную область, период или сценарий.")
+        st.link_button("Открыть таблицу", "./")
+        return
+    period, scope, order, units = (selection[k] for k in ("period", "scope", "order", "units"))
+    st.title("GRID — результаты бэктеста")
+    if cid:
+        if os.environ.get("GRID_RESULTS_HOME"):
+            st.html('<a href="./" target="_self">← На главную</a>')
+        else:
+            back = escape("?" + urlencode(selection), quote=True)
+            st.html(f'<a href="{back}" target="_self">← К таблице</a>')
+
+    def select() -> None:
+        updated = {**selection, **{k: st.session_state["acc_" + k] for k in active}}
+        if updated["group"] != selection["group"]:
+            updated["order"] = "olhc" if updated["group"] == "shortlist" else "ohlc"
+        if cid:
+            updated["config"] = cid
+        st.query_params.from_dict(updated)
+
+    active = ["units"] if cid else list(options)
+    columns = st.columns(len(active))
+    for column, name in zip(columns, active, strict=True):
+        widget = "acc_" + name
+        if st.session_state.get(widget) != selection[name]:
+            st.session_state[widget] = selection[name]
+        column.selectbox(
+            {
+                "group": "Конфигурации",
+                "period": "Период",
+                "scope": "Результат",
+                "order": "Порядок цен",
+                "units": "Единицы",
+            }[name],
+            list(options[name]),
+            format_func=options[name].__getitem__,
+            key=widget,
+            on_change=select,
+        )
+    first, end = map(int, manifest["window_utc_ms"][period])
+    start_day = pd.Timestamp(first, unit="ms", tz="UTC")
+    last_day = pd.Timestamp(end - 1, unit="ms", tz="UTC")
+    st.caption(
+        f"{av.GROUPS[group]} · {scopes[scope]} · {start_day:%d.%m.%Y} — "
+        f"{last_day:%d.%m.%Y} UTC · {ORDERS[order]} · пустой старт"
+    )
+    if limit_orders:
+        st.caption(
+            "Лимитные ордера · резерв по принятому количеству · "
+            "исполнение общих TP после пересечения цены"
+        )
+    else:
+        st.caption(
+            "Архивная модель общего TP · при сигнале позиция закрывается по наблюдаемой цене."
+        )
+    fields = av.fields(units)
+    report = None
+    if group == "shortlist" and limit_orders:
+        report = limit_shortlist(str(path), pub.sha256, period, scope)
+    elif group == "shortlist":
+        expected = manifest["history_sha256" if period == "history" else "shortlist_sha256"]
+        env = "GRID_RESULTS_HISTORY" if period == "history" else "GRID_RESULTS_SHORTLIST"
+        profile_path = Path(os.environ[env])
+        report = read_shortlist(str(profile_path), data.stamp(profile_path), expected)
+    if cid:
+        accounting_card(
+            pub,
+            group=group,
+            period=period,
+            scope=scope,
+            order=order,
+            units=units,
+            cid=cid,
+            report=report,
+        )
+        return
+    with st.expander("Состав портфеля и параметры исследования"):
+        roster = pd.DataFrame(manifest["roster"])[
+            ["venue", "symbol", "first_ms", "last_ms"]
+        ].rename(
+            columns={
+                "venue": "Биржа",
+                "symbol": "Пара",
+                "first_ms": "Начало данных UTC",
+                "last_ms": "Конец данных UTC",
+            }
+        )
+        for k in ("Начало данных UTC", "Конец данных UTC"):
+            roster[k] = pd.to_datetime(roster[k], unit="ms", utc=True)
+        st.write(
+            f"{len(roster)} пар на {len(scopes) - 1} биржах. Допущены проверенные пары с "
+            "непрерывной минутной историей. Исключены пары с 60 последовательными "
+            "минутами одинаковой цены O=H=L=C. Для каждой пары используется один снимок "
+            "правил."
+        )
+        st.dataframe(roster, hide_index=True, width="stretch")
+        if ranges := manifest.get("configuration_ranges"):
+            st.write("Значения параметров матрицы")
+            st.table(
+                pd.DataFrame(
+                    [
+                        {
+                            "Параметр": data.BY_KEY[
+                                "buy_floor_pct" if k == "grid_depth_pct" else k
+                            ].label,
+                            "Значения": ", ".join(
+                                ("−" if k == "grid_depth_pct" else "") + str(v) for v in values
+                            ),
+                        }
+                        for k, values in ranges.items()
+                    ]
+                )
+            )
+    with st.expander("Как читать прибыль, spent и резерв"):
+        st.write(
+            "P суммирует прибыльные закрытия после комиссий покупки и продажи. "
+            "RP учитывает также убыточные закрытия. Для среднего темпа за 30 дней "
+            "соответствующий результат делится на фактическое число суток и умножается на 30. "
+            "Spent — закупочная стоимость открытых позиций без "
+            "комиссий. Для среднего и медианы каждая минута, включая нулевые значения, "
+            "имеет одинаковый вес. Пик учитывает все состояния, в том числе перед общей "
+            "продажей."
+        )
+        st.write(
+            "Расчётная потребность в капитале определяется отдельно по биржам задним "
+            "числом. В quote_used учитывается ближайший активный BUY каждой пары по цене "
+            "заявки. Количество монет под SELL оценивается по последней известной цене. "
+            "Средства под биржевые и глобальный TP повторно не резервируются."
+        )
+    source_groups = ("matrix", "shortlist") if group == "all" else (group,)
+    profit_stamps = tuple(
+        results_accounting.profit_stamp(pub.sha256, g, period, order) for g in source_groups
+    )
+    jobs = (
+        results_accounting.matrix_peak_jobs(pub, period, order) if "matrix" in source_groups else ()
+    )
+    rows = accounting_rows(
+        str(path), stamp, profit_stamps, jobs, group, period, order, scope, units
+    )
+    lead = control = ""
+    shortlist_columns = ["rank", "role", "hit_months_pct", "positive_months_pct"]
+    balance_columns = ["equity", "max_drawdown", *av.BALANCE_COLUMNS]
+    defaults = [*av.profit_columns(units), *balance_columns]
+    if report is not None:
+        summary = {r["id"]: r for r in shortlist.table_rows(report, scope, "overall")}
+        if set(summary) != {r["id"] for r in rows}:
+            raise ValueError("Состав новой публикации расходится с годовой десяткой.")
+        # Keep the ten original rankings/comparative metrics without modifying shared cached rows.
+        rows = [{**summary[r["id"]], **r} for r in rows]
+        lead, control = report["rows"][0]["id"], report["control_id"]
+        fields = {**shortlist.BY_KEY, **fields}
+        defaults = [*shortlist_columns, *defaults]
+    # Migrate automatic layouts (including sessions that switch between the matrix and shortlist).
+    # Preserve the user's own selection of optional columns.
+    old = ["rp", "rp_30d", *av.RP_RATES, "spent_max", "spent_median", "spent_mean", "total_pnl"]
+    previous = st.session_state.get("visible_columns")
+    if previous is not None and "base_cost_free" in previous:
+        previous = list(
+            dict.fromkeys("base_cost_free_max" if k == "base_cost_free" else k for k in previous)
+        )
+        st.session_state["visible_columns"] = previous
+    if previous is not None and previous != defaults:
+        automatic = [
+            prefix + old + tail
+            for prefix in ([], ["rank", "role"])
+            for tail in ([], ["equity", *av.BALANCE_COLUMNS])
+        ]
+        previous_balances = ["equity", "max_drawdown", "rp", *av.BALANCE_COLUMNS]
+        for prefix in ([], shortlist_columns):
+            automatic.append(prefix + previous_balances)
+            for display_units in av.UNITS:
+                automatic.append(prefix + av.profit_columns(display_units) + balance_columns)
+        if previous in automatic:
+            st.session_state["visible_columns"] = defaults
+    all_cols = tuple(fields)
+    optional_cols = tuple(k for k in all_cols if k != "rp_30d")
+    filtered, visible = table_controls(rows, fields, list(all_cols), optional_cols, tuple(defaults))
+    st.caption(
+        f"Показано {len(filtered):,} из {len(rows):,}. Двойной клик открывает карточку. "
+        "Фильтры и сортировка в боковой панели применяются ко всему набору."
+    )
+    st.caption(
+        "P учитывает только прибыльные закрытия после комиссий. RP включает также убытки. "
+        "Если в архиве нет подтверждённой суммы прибыльных закрытий, поля P пусты. "
+        "При нулевом знаменателе пустым остаётся соответствующий процент."
+    )
+    if units == "pct":
+        st.caption(
+            "Денежные показатели даны в процентах от пика spent за период. Для процентов "
+            "P и RP за 30 дней знаменатель указан в заголовке."
+        )
+    # Paginate after exact sorting and filtering to bound browser memory for the full matrix.
+    size = 250
+    if len(filtered) > size:
+        pages = (len(filtered) + size - 1) // size
+        page_key = "accounting_table_page"
+        if not 1 <= st.session_state.get(page_key, 1) <= pages:
+            st.session_state[page_key] = 1
+        page = int(st.number_input("Страница", 1, pages, step=1, key=page_key))
+        filtered = filtered[(page - 1) * size : page * size]
+    if lead:
+        visible = list(dict.fromkeys(["role", *visible]))
+    visible = ["rp_30d", *visible]
+    show_grid(filtered, visible, scope, fields, leader_id=lead, control_id=control, period=period)
+    with st.expander("Что означают столбцы таблицы"):
+        st.write(
+            "Для цели +10% в месяц в десятке смотрите долю месяцев выше порога и долю "
+            "прибыльных месяцев в обоих порядках цен. Вклад открытых позиций виден в "
+            "чистом PnL. Для base_cost_free показан максимум по всем часам выбранного периода."
+            if report is not None
+            else "Для оценки результата смотрите чистый PnL и максимальную просадку. "
+            "Доходность отдельных месяцев показана в карточке конфигурации. "
+            "Максимум base_cost_free появляется после подробного расчёта конфигурации."
+        )
+        ordered = dict.fromkeys(["id", *visible, *fields])
+        st.table(
+            [{"Столбец": fields[k].label, "Когда смотреть": av.COLUMN_HELP[k]} for k in ordered]
+        )
+
+
 def main() -> None:
+    st.set_option("client.disableDataExport", True)
     st.set_page_config(page_title="GRID — результаты", page_icon="📊", layout="wide")
+    if home := os.environ.get("GRID_RESULTS_HOME"):
+        from scripts import results_accounting
+
+        try:
+            stamp = (data.stamp(Path(home)), data.stamp(Path(results_accounting.__file__)))
+            pub = accounting_publication(home, stamp, os.environ["GRID_RESULTS_HOME_SHA256"])
+            cid = st.query_params.get("config")
+            if not cid or cid == pub.manifest["leader_parameters"]["id"]:
+                accounting_leader_page(pub)
+                return
+        except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError, zlib.error) as error:
+            st.error(f"Не удалось открыть проверенную главную карточку: {error}")
+            return
+    if accounting_path := os.environ.get("GRID_RESULTS_ACCOUNTING"):
+        try:
+            accounting_page(Path(accounting_path))
+        except (OSError, ValueError, TypeError, KeyError, zlib.error) as error:
+            st.error(f"Не удалось загрузить выбранные проверенные результаты: {error}")
+        return
+    if shortlist_path := os.environ.get("GRID_RESULTS_SHORTLIST"):
+        shortlist_page(Path(shortlist_path))
+        return
     st.title("GRID — результаты конфигураций")
     path = str(Path(os.environ.get("GRID_RESULTS_PUBLICATION", str(DEFAULT_PUBLICATION))).resolve())
     try:
@@ -962,112 +1650,22 @@ def main() -> None:
     except (OSError, ValueError, KeyError) as error:
         st.error(f"Не удалось прочитать таблицу: {error}")
         st.stop()
-    available = [column.key for column in data.COLUMNS if any(column.key in row for row in rows)]
+    available = [key for key in MAIN_COLUMNS if any(key in row for row in rows)]
 
-    def label(key: str) -> str:
-        return data.BY_KEY[key].label
-
-    filters: list[tuple[str, str, data.Scalar, data.Scalar]] = []
-    with st.sidebar:
-        st.subheader("Фильтры")
-        selected = st.multiselect(
-            "Поля для фильтрации", available, format_func=label, key="selected_filters"
-        )
-        try:
-            for key in selected:
-                spec = data.BY_KEY[key]
-                choices = data.TEXT_OPERATORS if spec.kind == "text" else data.OPERATORS
-                op = st.selectbox(spec.label, choices, key="operator_" + key)
-                if op in ("Нет значения", "Есть значение"):
-                    filters.append((key, op, None, None))
-                    continue
-                text = st.text_input(
-                    "Значение",
-                    key="value_" + key,
-                    placeholder="2024-01-01" if spec.kind == "date" else None,
-                )
-                upper = st.text_input("До", key="upper_" + key) if op == "Между" else ""
-                if text.strip() and (op != "Между" or upper.strip()):
-                    filters.append(
-                        (
-                            key,
-                            op,
-                            data.parse_value(text, spec),
-                            data.parse_value(upper, spec) if op == "Между" else None,
-                        )
-                    )
-            filtered = data.filter_rows(rows, filters)
-        except (ValueError, TypeError) as error:
-            st.error(str(error))
-            st.stop()
-        st.divider()
-        sort_key = st.selectbox("Сортировать по", available, format_func=label, key="sort_column")
-        descending = st.checkbox("По убыванию", value=False, key="sort_descending")
-        visible_options = [key for key in MAIN_COLUMNS if key in available]
-        if "visible_columns" in st.session_state:
-            cleaned = [key for key in st.session_state["visible_columns"] if key in visible_options]
-            if cleaned != st.session_state["visible_columns"]:
-                st.session_state["visible_columns"] = cleaned
-            default_columns: list[str] | None = None
-        else:
-            default_columns = [key for key in MAIN_DEFAULT_COLUMNS if key in visible_options]
-        visible = st.multiselect(
-            "Столбцы таблицы",
-            visible_options,
-            default=default_columns,
-            format_func=label,
-            key="visible_columns",
-        )
-    filtered = data.sort_rows(filtered, sort_key, descending)
+    filtered, visible = table_controls(
+        rows, data.BY_KEY, available, MAIN_COLUMNS, MAIN_DEFAULT_COLUMNS
+    )
     st.caption(f"Показано {len(filtered):,} из {len(rows):,} конфигураций. Даты — по Москве.")
     st.caption(
         "Медианы — по полным месяцам UTC всей истории выбранного портфеля / биржи. "
         "Месячные просадки добавляются после подробного расчёта выбранной конфигурации."
     )
-    st.caption(
-        "PF закрытий не учитывает открытые позиции. Отношение прибыльных и убыточных "
-        "месяцев использует общий чистый PnL с переоценкой открытых позиций. "
-        "Отсутствие убыточных закрытий означает неопределённый PF, а не нулевой риск."
-    )
     if period != "overall":
-        st.caption(
-            "PnL и комиссии — за выбранный месяц. Sharpe/Sortino — накопленные до его конца."
-        )
+        st.caption("PnL, % — за выбранный месяц. Sharpe и Sortino накоплены до его конца.")
     if not visible:
         st.info("Выберите хотя бы один столбец в боковой панели.")
         return
-    # Keep the native grid, including header sorting, resizing, search and scrolling.
-    # Its fixed ID column lets the double-click bridge follow browser-side sorting.
-    table_columns = ["id", *(key for key in visible if key != "id")]
-    settings = column_config(table_columns)
-    settings["id"] = st.column_config.TextColumn(data.BY_KEY["id"].label, pinned=True)
-    with st.container(key="main_results_table"):
-        st.dataframe(
-            dataframe(filtered, table_columns),
-            key="main_results_dataframe",
-            column_config=settings,
-            hide_index=True,
-            width="stretch",
-            height=640,
-            row_height=MAIN_TABLE_ROW_HEIGHT,
-            on_select="ignore",
-        )
-    event = MAIN_TABLE_DOUBLE_CLICK(
-        key="main_results_table_double_click",
-        data={
-            "config_ids": [str(row["id"]) for row in filtered],
-            "row_height": MAIN_TABLE_ROW_HEIGHT,
-        },
-        height=0,
-        on_open_config_id_change=lambda: None,
-        on_missing_config_id_change=lambda: None,
-    )
-    if event.missing_config_id:
-        st.warning("Верните столбец «Конфигурация» в таблицу, чтобы открыть строку двойным кликом.")
-    if event.open_config_id:
-        if open_double_clicked_configuration(event.open_config_id, filtered, venue):
-            st.rerun()
-        st.warning("Строка изменилась после выбора. Повторите двойной клик.")
+    show_grid(filtered, visible, venue)
     st.caption(
         "Отображение округлено. Фильтры и сортировка в боковой панели используют точные значения."
     )
@@ -1075,14 +1673,7 @@ def main() -> None:
         "Один клик выделяет ячейку; двойной клик по строке открывает итоги, месячную таблицу "
         "и графики конфигурации. Точная сортировка и фильтрация всех полей — в боковой панели."
     )
-    st.download_button(
-        "CSV с точными значениями",
-        data.exact_csv(filtered, visible),
-        file_name=f"grid-{venue}-{period}.csv",
-        mime="text/csv",
-        on_click="ignore",
-    )
-    with st.expander("Как считаются USDT, проценты, медианы, Sharpe и Sortino"):
+    with st.expander("Как считаются проценты, медианы, Sharpe и Sortino"):
         st.markdown(METHODS)
 
 

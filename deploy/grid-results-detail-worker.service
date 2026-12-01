@@ -12,6 +12,7 @@ WorkingDirectory=/opt/grid
 BindReadOnlyPaths=/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu:/opt/grid-tools/backtest-runtime
 Environment=PYTHONPATH=/opt/grid-tools/results-viewer/lib/python3.12/site-packages:/opt/grid:/opt/grid/src
 Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/opt/grid-runs/results-viewer-ssh/accounting.env
 ExecStart=/usr/bin/env /opt/grid-tools/backtest-runtime/bin/python3.12 -m scripts.results_viewer_jobs --publication /opt/grid-runs/results-viewer-ssh/depth-matrix-20261122-nc93lrj3/final-publication.json --binary /opt/grid-builds/depth-matrix-test/grid_backtest --root /opt/grid-runs/results-viewer-details
 Restart=on-failure
 RestartSec=3

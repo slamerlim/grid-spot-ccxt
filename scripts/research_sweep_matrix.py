@@ -64,7 +64,7 @@ STATISTICS_POLICY = {
     "mode": "monthly_v1",
     "calendar": "UTC",
     "calendar_scope": "venue_own_observed_span_v1",
-    "profit_factor": "net_completed_pair_positions_in_sale_month_including_both_fees",
+    "realized_profit": "signed_net_completed_pair_positions_in_sale_month_including_both_fees",
     "risk_observations": "complete_calendar_month_changes_in_net_marked_pnl",
     "monthly_risk": "cumulative_from_history_start",
     "risk_free_and_target": "0",
@@ -83,7 +83,7 @@ def _statistics_policy(selected_sources: bool) -> dict[str, Any]:
     return policy
 
 
-PERIOD_FIELDS = (
+LEGACY_PERIOD_FIELDS = (
     "start_ms",
     "end_ms",
     "complete_month",
@@ -114,6 +114,11 @@ PERIOD_FIELDS = (
     "sortino_squared",
     "sortino_status",
 )
+PERIOD_FIELDS = tuple(
+    name for name in LEGACY_PERIOD_FIELDS if name not in ("profit_factor", "profit_factor_status")
+)
+MONTHLY_V1 = "grid-monthly-performance-v1"
+MONTHLY_V2 = "grid-monthly-performance-v2"
 PERIOD_RATIO_FIELDS = frozenset(
     (
         "spent_open",
@@ -215,9 +220,9 @@ def _integer_bytes(value: str) -> bytes:
     return number.to_bytes((number.bit_length() + 8) // 8, "little", signed=True)
 
 
-def _pack_period(row: dict[str, Any]) -> list[Any]:
+def _pack_period(row: dict[str, Any], fields: tuple[str, ...] = PERIOD_FIELDS) -> list[Any]:
     result = []
-    for name in PERIOD_FIELDS:
+    for name in fields:
         value = row.get(name)
         if value is not None and name in PERIOD_RATIO_FIELDS:
             numerator, denominator = value.split("/")
@@ -225,15 +230,17 @@ def _pack_period(row: dict[str, Any]) -> list[Any]:
         elif value is not None and name in PERIOD_INTEGER_FIELDS:
             value = _integer_bytes(value)
         result.append(value)
-    if set(row) - set(PERIOD_FIELDS):
+    if set(row) - set(fields):
         raise ValueError("unknown monthly statistics field")
     return result
 
 
-def _unpack_period(values: list[Any], *, overall: bool = False) -> dict[str, Any]:
-    if not isinstance(values, list) or len(values) != len(PERIOD_FIELDS):
+def _unpack_period(
+    values: list[Any], fields: tuple[str, ...] = PERIOD_FIELDS, *, overall: bool = False
+) -> dict[str, Any]:
+    if not isinstance(values, list) or len(values) != len(fields):
         raise ValueError("invalid monthly statistics layout")
-    result = dict(zip(PERIOD_FIELDS, values, strict=True))
+    result = dict(zip(fields, values, strict=True))
     for name, value in result.items():
         if value is not None and name in PERIOD_RATIO_FIELDS:
             if (
@@ -256,21 +263,31 @@ def _unpack_period(values: list[Any], *, overall: bool = False) -> dict[str, Any
 
 
 def _pack_performance(value: dict[str, Any]) -> dict[str, Any]:
-    if value.get("schema") != "grid-monthly-performance-v1":
+    schema = value.get("schema")
+    if schema not in (MONTHLY_V1, MONTHLY_V2):
         raise ValueError("invalid monthly statistics schema")
+    legacy = schema == MONTHLY_V1
+    fields = LEGACY_PERIOD_FIELDS if legacy else PERIOD_FIELDS
 
     def scope(row: dict[str, Any]) -> list[Any]:
         return [
             row.get("venue"),
             _integer_bytes(row["money_scale_denominator"]),
-            _pack_period(row["overall"]),
-            [_pack_period(item) for item in row["monthly"]],
+            _pack_period(row["overall"], fields),
+            [_pack_period(item, fields) for item in row["monthly"]],
         ]
 
-    return {"binary_monthly_v1": [scope(value["total"]), [scope(row) for row in value["venues"]]]}
+    key = "binary_monthly_v1" if legacy else "binary_monthly_v2"
+    return {key: [scope(value["total"]), [scope(row) for row in value["venues"]]]}
 
 
 def _unpack_performance(value: dict[str, Any]) -> dict[str, Any]:
+    if set(value) not in ({"binary_monthly_v1"}, {"binary_monthly_v2"}):
+        raise ValueError("invalid binary monthly statistics version")
+    key = next(iter(value))
+    legacy = key == "binary_monthly_v1"
+    fields = LEGACY_PERIOD_FIELDS if legacy else PERIOD_FIELDS
+
     def scope(row: list[Any]) -> dict[str, Any]:
         if not isinstance(row, list) or len(row) != 4 or not isinstance(row[1], bytes):
             raise ValueError("invalid binary monthly scope")
@@ -279,14 +296,14 @@ def _unpack_performance(value: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("invalid binary monthly scope bound")
         result = {
             "money_scale_denominator": str(denominator),
-            "overall": _unpack_period(row[2], overall=True),
-            "monthly": [_unpack_period(item) for item in row[3]],
+            "overall": _unpack_period(row[2], fields, overall=True),
+            "monthly": [_unpack_period(item, fields) for item in row[3]],
         }
         if row[0] is not None:
             result["venue"] = row[0]
         return result
 
-    items = value["binary_monthly_v1"]
+    items = value[key]
     if (
         not isinstance(items, list)
         or len(items) != 2
@@ -295,7 +312,7 @@ def _unpack_performance(value: dict[str, Any]) -> dict[str, Any]:
     ):
         raise ValueError("invalid binary monthly scopes")
     return {
-        "schema": "grid-monthly-performance-v1",
+        "schema": MONTHLY_V1 if legacy else MONTHLY_V2,
         "total": scope(items[0]),
         "venues": [scope(row) for row in items[1]],
     }
@@ -951,6 +968,9 @@ def _identity(
         "scripts/research_sweep_recovery.py",
         "scripts/research_sweep_statistics.py",
         "cpp/backtest/sweep.cpp",
+        "cpp/backtest/sweep_balance_scope.inc",
+        "cpp/backtest/sweep_balance_observer.inc",
+        "cpp/backtest/sweep_limit_orders.inc",
         "cpp/backtest/sweep.hpp",
         "cpp/backtest/numeric.cpp",
         "cpp/backtest/numeric.hpp",
@@ -1238,6 +1258,8 @@ def _verified_results(
                 raise ValueError(f"batch aggregate {name} mismatch")
         if statistics_required or summary.get("statistics_mode") == "monthly_v1":
             _check_performance_summary(row, sources, summary)
+        if "balances" in row:
+            check_balance_summary(row)
         bindings.append({**row["pair_fingerprint"], "config_id": row["id"]})
         yield row
     fingerprint = summary.get("fingerprint", {})
@@ -1256,9 +1278,98 @@ def _next_month_ms(timestamp: int) -> int:
     return int(datetime(year, month, 1, tzinfo=UTC).timestamp() * 1000)
 
 
+def check_balance_summary(row: dict[str, Any]) -> None:
+    """Reconcile reported scope balances with pre-existing cash and position accounting."""
+    balances = row["balances"]
+    if balances.get("schema") != "grid-balance-statistics-v1":
+        raise ValueError("unknown balance statistics schema")
+    sources = [row["total"], *row["venues"]]
+    scopes = [balances["total"], *balances["venues"]]
+    if [s.get("venue") for s in scopes] != [s.get("venue") for s in sources]:
+        raise ValueError("balance scope mismatch")
+    additive = (
+        "capital",
+        "quote_total",
+        "quote_free",
+        "quote_used",
+        "base_cost_total",
+        "base_cost_free",
+        "base_cost_used",
+        "spent",
+        "equity",
+        "rp_total",
+    )
+    sums = dict.fromkeys(additive, Fraction(0))
+    for index, (scope, original) in enumerate(zip(scopes, sources, strict=True)):
+        money = {name: Fraction(scope[name]) for name in (*additive, "spent_max")}
+        if any(value < 0 for key, value in money.items() if key not in ("rp_total", "equity")):
+            raise ValueError("negative shadow balance or spent")
+        if (
+            money["quote_total"] != money["quote_free"] + money["quote_used"]
+            or money["base_cost_total"] != money["base_cost_free"] + money["base_cost_used"]
+            or money["equity"] != money["quote_total"] + money["base_cost_total"] - money["capital"]
+            or money["base_cost_total"] != Fraction(original["open_value"])
+            or money["spent"] != Fraction(original["spent"])
+            or money["spent_max"] != Fraction(original["peak_spent"])
+            or money["equity"] != Fraction(original["total_pnl"])
+            or money["rp_total"]
+            != (
+                Fraction(original["realized_gross"])
+                - Fraction(original["fees"])
+                + money["spent"] / 500
+            )
+        ):
+            raise ValueError("balance statistics disagree with portfolio accounting")
+        if index:
+            for key in additive:
+                sums[key] += money[key]
+        start, end, minutes = scope["start_ms"], scope["end_ms"], scope["minutes"]
+        if (
+            any(type(v) is not int or v < 0 for v in (start, end, minutes))
+            or end - start != minutes * 60_000
+        ):
+            raise ValueError("invalid balance period in minutes")
+        rp_30d = money["rp_total"] * 43_200 / minutes if minutes else None
+
+        def optional(key: str, period: dict[str, Any] = scope) -> Fraction | None:
+            return None if period[key] is None else Fraction(period[key])
+
+        if optional("rp_30d") != rp_30d:
+            raise ValueError("invalid realized profit normalized to 30 days")
+        for suffix, field in (
+            ("peak", "spent_max"),
+            ("median", "spent_median"),
+            ("mean", "spent_mean"),
+        ):
+            denominator = optional(field)
+            if field != "spent_max" and (
+                (denominator is None) != (minutes == 0)
+                or denominator is not None
+                and not 0 <= denominator <= money["spent_max"]
+            ):
+                raise ValueError("invalid time-weighted spent")
+            expected = 100 * rp_30d / denominator if denominator and rp_30d is not None else None
+            if optional(f"rp_30d_over_{suffix}_pct") != expected:
+                raise ValueError(f"invalid 30-day realized return over {suffix} spent")
+    if any(Fraction(scopes[0][key]) != value for key, value in sums.items()):
+        raise ValueError("portfolio balance differs from the sum of venue balances")
+
+
 def _month_start_ms(timestamp: int) -> int:
     value = datetime.fromtimestamp(timestamp // 1000, UTC)
     return int(datetime(value.year, value.month, 1, tzinfo=UTC).timestamp() * 1000)
+
+
+def _check_legacy_factor(period: dict[str, Any], profit: int, loss: int) -> None:
+    """Verify the archived v1 ratio by multiplication without computing a new PF."""
+    if not loss:
+        status = "no_closures" if period["sell_count"] == 0 else "no_losses"
+        if period["profit_factor"] is not None or period["profit_factor_status"] != status:
+            raise ValueError("invalid unavailable archived profit factor")
+        return
+    n, d = map(int, period["profit_factor"].split("/"))
+    if d <= 0 or n * loss != d * profit or period["profit_factor_status"] != "available":
+        raise ValueError("archived profit factor mismatch")
 
 
 def _check_performance_summary(
@@ -1266,7 +1377,7 @@ def _check_performance_summary(
 ) -> None:
     """Verify each new number once in integer scale, without Fraction reductions."""
     performance = row.get("performance", {})
-    if performance.get("schema") != "grid-monthly-performance-v1":
+    if performance.get("schema") not in (MONTHLY_V1, MONTHLY_V2):
         raise ValueError("batch lacks monthly financial results")
     scopes = [performance["total"], *performance["venues"]]
     originals = [row["total"], *row["venues"]]
@@ -1403,19 +1514,10 @@ def _check_performance_summary(
                     raise ValueError(
                         "closed-position results do not reconcile both fees and open buys"
                     )
-            profit, loss = amounts["net_profit_closed"], amounts["net_loss_closed"]
-            if loss:
-                numerator, denominator = period["profit_factor"].split("/")
-                if (
-                    int(numerator) * loss != int(denominator) * profit
-                    or int(denominator) <= 0
-                    or period["profit_factor_status"] != "available"
-                ):
-                    raise ValueError("monthly profit factor mismatch")
-            elif period["profit_factor"] is not None or period["profit_factor_status"] != (
-                "no_closures" if period["sell_count"] == 0 else "no_losses"
-            ):
-                raise ValueError("invalid unavailable monthly profit factor")
+            if performance["schema"] == MONTHLY_V1:
+                _check_legacy_factor(
+                    period, amounts["net_profit_closed"], amounts["net_loss_closed"]
+                )
             if (
                 period["sample_months"],
                 int(period["monthly_sum_units"]),
