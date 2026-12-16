@@ -695,7 +695,8 @@ def collect(
                 row.update(id=cid, number=arms[cid].number)
                 if minute:
                     row.update(
-                        parent=panel.BY_ID[cid].parent, venue_release=panel.BY_ID[cid].release
+                        parent=panel.BY_ID[cid].parent,
+                        venue_release=plan["release_closed_pairs_on_venue_tp_v1"],
                     )
                 elif arms[cid].number in (14, 15):
                     episodes = books[cid]["frame"]["aggregate_cycles"]["tp_exit_episodes_v1"]
