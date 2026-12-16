@@ -18,6 +18,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -360,6 +361,7 @@ def freeze_study(preparation: Path, binary: Path, output: Path) -> Path:
         code_root / "cpp/backtest/sweep.cpp",
         code_root / "cpp/backtest/sweep_balance_scope.inc",
         code_root / "cpp/backtest/sweep_balance_observer.inc",
+        code_root / "cpp/backtest/sweep_monthly_holding.inc",
         code_root / "cpp/backtest/sweep_limit_orders.inc",
         code_root / "cpp/backtest/sweep.hpp",
         code_root / "cpp/backtest/sweep_units.cpp",
@@ -475,8 +477,11 @@ def engine_run(
                 child.send_signal(signum)
 
         try:
-            for signum in (signal.SIGTERM, signal.SIGINT):
-                previous[signum] = signal.signal(signum, stop)
+            if threading.current_thread() is threading.main_thread():
+                for signum in (signal.SIGTERM, signal.SIGINT):
+                    previous[signum] = signal.signal(signum, stop)
+            elif stop_requested is None:
+                raise ValueError("background engine runs require a shared stop callback")
             while child.poll() is None:
                 if not cancelled and stop_requested is not None and stop_requested():
                     stop(signal.SIGTERM, None)
@@ -543,7 +548,7 @@ def engine_run(
             if child.poll() is None:
                 child.terminate()
                 try:
-                    child.wait(timeout=60)
+                    child.wait(timeout=checkpoint_grace_seconds)
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
@@ -982,8 +987,10 @@ def copy_checkpoint(binary: Path, source_output: Path, output: Path) -> dict[str
     original = Path(plan["output_dir"])
     binary_series = bool(
         plan.get("detail_mode")
-        or plan.get("balance_statistics") == "hourly"
+        or plan.get("balance_statistics") in ("hourly", "daily")
         or plan.get("trade_trace_v1")
+        or any(c.get("record_portfolio_phases_v1") for c in plan.get("configurations", []))
+        or any("trigger" in c.get("rank_exit_v1", {}) for c in plan.get("configurations", []))
     )
     filenames = (
         "checkpoint.latest.json",

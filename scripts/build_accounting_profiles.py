@@ -98,11 +98,11 @@ def instrument(source: Path, ancestor: Path) -> str:
             return observer + frozen[len(base) :]
         if "half_percent" in base and frozen == base.replace("half_percent", "quarter_percent"):
             return observer.replace("half_percent", "quarter_percent")
-        if "venue_cycles[venue].observe(" in base and "scope_is_exiting(venue)" in observer:
+        if "venue_cycles[venue].observe(" in base and "venue_exit_blocked(venue)" in observer:
             return replace_once(
                 frozen,
                 "!global_exit &&",
-                "!global_exit && (!limit_orders || !scope_is_exiting(venue)) &&",
+                "!global_exit && (!limit_orders || !venue_exit_blocked(venue)) &&",
             )
         if "const auto* prepared" in base and "balance_order_dirty" in observer:
             return frozen + "        pair.balance_order_dirty = true;\n"

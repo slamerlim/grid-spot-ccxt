@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: Canvas;
+    --fg: CanvasText;
+    --accent: #3876d6;
+    --surface: color-mix(in srgb, var(--fg) 5%, var(--bg));
+    --line: color-mix(in srgb, var(--fg) 17%, var(--bg));
+    --hover: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.4 var(--font, system-ui, -apple-system, sans-serif);
+  }
+  #panel { overflow: auto; max-height: 650px; border: 1px solid var(--line); border-radius: 8px; }
+  table { width: 100%; border-spacing: 0; }
+  th, td {
+    border-block-end: 1px solid var(--line);
+    padding: 6px 10px;
+    text-align: left;
+    white-space: nowrap;
+  }
+  th { padding: 0; position: sticky; top: 0; z-index: 1; background: var(--surface); }
+  th button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    padding: 9px 10px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    max-width: 168px;
+    min-width: 96px;
+    text-align: left;
+    white-space: normal;
+    line-height: 1.25;
+    font-size: 13px;
+  }
+  th button:hover { background: var(--hover); }
+  th button:focus-visible, tbody tr:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  th .arrow { font-size: .85em; }
+  th[aria-sort="none"] .arrow { opacity: .5; }
+  th:not([aria-sort="none"]) { box-shadow: inset 0 -3px #21958a; }
+  td.worst { font-weight: 650; background: color-mix(in srgb, #21958a 7%, transparent); }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover, tbody tr:focus-visible { background: var(--hover); }
+  tbody tr:last-child td { border-block-end: 0; }
+  td { max-width: 290px; overflow: hidden; text-overflow: ellipsis; }
+  td:first-child {
+    min-width: 290px; max-width: 340px; font-weight: 600;
+    line-height: 1.3; white-space: normal; overflow-wrap: anywhere;
+  }
+  td:first-child small {
+    color: color-mix(in srgb, var(--fg) 80%, var(--bg)); font-weight: 400; font-size: 12px;
+  }
+  th:nth-child(2) button { min-width: 144px; }
+  th:nth-child(4) button, th:nth-child(5) button { min-width: 118px; }
+  th:nth-child(10) button { min-width: 58px; }
+  td.numeric { text-align: right; font-variant-numeric: tabular-nums; }
+  .series { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+  .series canvas { width: 124px; height: 28px; color: var(--fg); }
+  #tip {
+    position: fixed; z-index: 3; pointer-events: none; border-radius: 6px;
+    padding: 5px 8px; background: var(--fg); color: var(--bg); font-size: 13px;
+  }
+  .series span { font-variant-numeric: tabular-nums; }
+  .unknown { color: color-mix(in srgb, var(--fg) 70%, var(--bg)); }
+  @media (min-width: 720px) {
+    td:first-child, th:first-child { position: sticky; left: 0; border-right: 1px solid var(--line); }
+    td:first-child { background: var(--bg); }
+    tr:hover td:first-child, tr:focus-visible td:first-child { background: var(--hover); }
+    th:first-child { z-index: 2; }
+  }
+</style>
+</head>
+<body>
+<div id="panel">
+  <table aria-label="Результаты бэктестов">
+    <thead></thead><tbody></tbody>
+  </table>
+</div>
+<div id="tip" hidden></div>
+<script>
+"use strict";
+const panel = document.querySelector("#panel");
+const head = panel.querySelector("thead");
+const body = panel.querySelector("tbody");
+const tip = document.querySelector("#tip");
+const month = new Intl.DateTimeFormat("ru", {year:"numeric", month:"short", timeZone:"UTC"});
+const counts = new Intl.NumberFormat("ru");
+const rp = new Intl.NumberFormat("ru", {minimumFractionDigits: 3, maximumFractionDigits: 3});
+const pnl = new Intl.NumberFormat("ru", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const usdt = new Intl.NumberFormat("ru", {minimumFractionDigits: 2, maximumFractionDigits: 4});
+let lastHeight = 0;
+let serial = 0;
+
+function send(type, payload) {
+  window.parent.postMessage({isStreamlitMessage: true, type, ...payload}, "*");
+}
+function action(value) {
+  const nonce = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Date.now() + "-" + ++serial;
+  send("streamlit:setComponentValue", {dataType: "json", value: {...value, nonce}});
+}
+function measure() {
+  const height = Math.ceil(panel.getBoundingClientRect().height);
+  if (height !== lastHeight) {
+    lastHeight = height;
+    send("streamlit:setFrameHeight", {height});
+  }
+}
+function theme(styles) {
+  const root = document.documentElement.style;
+  for (const [key, value] of Object.entries({
+    "--bg": styles.backgroundColor, "--fg": styles.textColor,
+    "--surface": styles.secondaryBackgroundColor, "--font": styles.font,
+    "--accent": styles.primaryColor, "color-scheme": styles.base
+  })) {
+    if (value) root.setProperty(key, value);
+    else root.removeProperty(key);
+  }
+}
+function seriesCell(cell, data, months, color, args) {
+  const values = data?.values;
+  if (!Array.isArray(values) || !values.length || !values.every(v => Number.isSafeInteger(v) && v >= 0)) {
+    cell.textContent = "—";
+    cell.className = "unknown";
+    cell.title = "Помесячные сигналы в архиве отсутствуют";
+    return;
+  }
+  const series = document.createElement("div");
+  series.className = "series";
+  const total = document.createElement("span");
+  total.textContent = counts.format(values.reduce((a, b) => a + b, 0));
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("aria-hidden", "true");
+  const w = 124, h = 28;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(canvas.width / w, canvas.height / h);
+  ctx.fillStyle = color;
+  ctx.globalAlpha = .45;
+  ctx.fillRect(0, h - 1, w, 1);
+  ctx.globalAlpha = 1;
+  const max = Math.max(1, ...values), step = w / values.length;
+  const describe = (i) => {
+    const mark = data.turns[i];
+    const tag = ["минимум", "впадина", "", "пик", "максимум"][mark + 2];
+    return month.format(months[i]) + " · " + counts.format(values[i]) + (tag ? " · " + tag : "");
+  };
+  values.forEach((value, i) => {
+    const v = value ? Math.max(1, (h - 7) * value / max) : 0;
+    const x = (i + .5) * step, y = h - 3 - v, turn = data.turns[i];
+    ctx.fillStyle = color;
+    if (v) ctx.fillRect(x - .38 * step, y, .76 * step, v);
+    if (!turn) return;
+    const d = Math.min(step * .49, Math.abs(turn) === 2 ? 3.4 : 2);
+    ctx.fillStyle = turn > 0 ? args.high : args.low;
+    ctx.beginPath();
+    ctx.moveTo(x - d, y);
+    ctx.lineTo(x + d, y);
+    ctx.lineTo(x, y - Math.sign(turn) * d);
+    ctx.fill();
+  });
+  canvas.addEventListener("pointermove", e => {
+    const i = Math.min(values.length - 1, Math.max(0, Math.floor(e.offsetX / step)));
+    tip.textContent = describe(i);
+    tip.hidden = false;
+    tip.style.left = Math.max(0, Math.min(innerWidth - tip.offsetWidth, e.clientX - 55)) + "px";
+    tip.style.top = Math.max(0, e.clientY - tip.offsetHeight - 10) + "px";
+  });
+  canvas.addEventListener("pointerleave", () => {tip.hidden = true;});
+  series.setAttribute("aria-label", "Всего " + total.textContent + ". " + values.map((_, i) => describe(i)).join(", "));
+  series.append(canvas, total);
+  cell.append(series);
+}
+function render(args, disabled) {
+  tip.hidden = true;
+  const header = document.createElement("tr");
+  for (const {key, label} of args.columns) {
+    const active = args.sort === key;
+    const th = document.createElement("th");
+    th.scope = "col";
+    th.setAttribute("aria-sort", active ? (args.descending ? "descending" : "ascending") : "none");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.disabled = disabled;
+    button.textContent = label;
+    button.title = "Сортировать по всему каталогу";
+    const arrow = document.createElement("span");
+    arrow.className = "arrow";
+    arrow.setAttribute("aria-hidden", "true");
+    arrow.textContent = active ? (args.descending ? "▼" : "▲") : "↕";
+    button.append(arrow);
+    button.addEventListener("click", () => action({action: "sort", field: key, view: args.view}));
+    th.append(button);
+    header.append(th);
+  }
+  const rows = document.createDocumentFragment();
+  for (const record of args.rows) {
+    const row = document.createElement("tr");
+    row.tabIndex = disabled ? -1 : 0;
+    const open = () => {
+      if (!disabled) action({action: "open", uid: record.uid, view: args.view});
+    };
+    row.addEventListener("click", open);
+    row.addEventListener("keydown", event => {
+      if ((event.key === "Enter" || event.key === " ") && !event.repeat) {
+        event.preventDefault();
+        open();
+      }
+    });
+    for (const {key} of args.columns) {
+      const cell = document.createElement("td");
+      const value = record[key];
+      if (key === "id" && value.includes("+")) {
+        const split = value.indexOf("+");
+        const model = document.createElement("small");
+        model.textContent = value.slice(split);
+        cell.append(value.slice(0, split), document.createElement("br"), model);
+        cell.title = value;
+      } else if (key === "venue_tp" || key === "global_tp") {
+        seriesCell(cell, value, record.months, key === "venue_tp" ? "#4589ca" : "#29978b", args);
+      } else if (key === "holding") {
+        cell.className = "numeric";
+        const valid = Number.isFinite(value);
+        cell.textContent = valid ? (record.sampled ? "≈ " : "") + pnl.format(value) : "—";
+        if (valid) cell.title = record.sampled ? "По минутным остаткам, до 3 с погрешности" : "По времени исполнения BUY и SELL";
+      } else if (["rp","worst","drawdown","pnl","pairs"].includes(key)) {
+        cell.className = key === "worst" ? "numeric worst" : "numeric";
+        const format = key === "pairs" ? counts : args.units === "usdt" ? usdt : ["rp","worst"].includes(key) ? rp : pnl;
+        cell.textContent = Number.isFinite(value)
+          ? format.format(value) : "—";
+      } else {
+        cell.textContent = value ?? "—";
+        cell.title = value ?? "";
+      }
+      row.append(cell);
+    }
+    rows.append(row);
+  }
+  const focused = document.activeElement;
+  const activeColumn = headerIndex(focused);
+  head.replaceChildren(header);
+  body.replaceChildren(rows);
+  if (activeColumn >= 0) header.cells[activeColumn]?.firstElementChild.focus({preventScroll: true});
+  measure();
+}
+function headerIndex(focused) {
+  return head.contains(focused) && focused.tagName === "BUTTON" ? focused.parentElement.cellIndex : -1;
+}
+window.addEventListener("message", event => {
+  if (event.source !== window.parent || event.data?.type !== "streamlit:render") return;
+  const {args, theme: styles, disabled} = event.data;
+  theme(styles || {});
+  render(args, Boolean(disabled));
+});
+new ResizeObserver(measure).observe(panel);
+send("streamlit:componentReady", {apiVersion: 1});
+</script>
+</body>
+</html>

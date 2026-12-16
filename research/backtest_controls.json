@@ -1,0 +1,81 @@
+{
+  "controls": {
+    "rp-ad1cc008c1d34dc963b0": {
+      "configuration": {
+        "exchange_tp_pct": "11.5",
+        "first_buy_distance_half_v1": 30,
+        "first_coin_tp_sample_age_at_entry": true,
+        "first_coin_tp_unlock_age_days": 30,
+        "first_coin_tp_unlock_v1": true,
+        "global_tp_pct": "15",
+        "grid_depth_pct": "60",
+        "holding_tp_cap_v1": {
+          "days": 42,
+          "tp_half": 5
+        },
+        "id": "rp-ad1cc008c1d34dc963b0",
+        "mature_global_tp_v1": {
+          "days": 0,
+          "tp_pct": "14.875"
+        },
+        "position_tier_tp_v1": {
+          "after_buys": 3,
+          "tp_half": 12
+        },
+        "research_profile_grid_v1": true,
+        "research_profile_timing_v1": true,
+        "research_special_tp_v1": true,
+        "slow_third_buy_cap_v1": true,
+        "slow_third_buy_days": 1,
+        "slow_third_buy_pause_days": 9,
+        "stale_first_buy_age_days": 70,
+        "stale_first_buy_depth_pct": 15,
+        "stale_first_buy_only_first_entry_v1": true,
+        "stale_initial_position_tp_pct": "8.5",
+        "step_pct": "9.5",
+        "tp_pct": "8.5",
+        "weekly_first_buy_v1": {
+          "fall_bps": 800,
+          "fall_half": 45,
+          "ordinary_half": 45
+        }
+      },
+      "crossing": "distinct_float32",
+      "execution_model": "limit_orders_v1",
+      "publication": "/opt/grid-runs/results-viewer-ssh/strict-leader-accounting-20261202-rp-ad1cc008c1d34dc963b0/publication.json",
+      "publication_sha256": "3611c4ebaa7e708b985561736a935ed1375d905bb016a87c5e22abbd40640bee",
+      "source_count": 109
+    },
+    "s08-t16-e08-g04": {
+      "configuration": {
+        "exchange_tp_pct": "4.0",
+        "global_tp_pct": "2.0",
+        "grid_depth_pct": "60",
+        "id": "s08-t16-e08-g04",
+        "step_pct": "4.0",
+        "tp_pct": "8.0"
+      },
+      "crossing": "strict exact order price against float32 observation",
+      "execution_model": "limit_orders_v1",
+      "publication": "/opt/grid-runs/annual-matrix-10h-20261202.mhshkOKM/publication.json",
+      "publication_sha256": "320841e99f634c036e54293de715856f1975af42ce9f83fdbfff5663aa5914e7",
+      "source_count": 5212
+    }
+  },
+  "effective_date": "2026-12-04",
+  "risk_controls": {
+    "ps-k20-protected-sqrt": {
+      "portfolio_selection_v1": {
+        "score": "protected",
+        "top_k": 20,
+        "weight": "sqrt"
+      },
+      "publication": "/opt/grid-runs/top100-controls-risk-20261203.PILeNXoV/publication.json",
+      "publication_sha256": "6ecaa4bda3053ae800e0bb92185eb2e5f643cf07219ab63d7809f334da72f8e7",
+      "policies_sha256": "356e4762360bdf479b8475f5ecf0a7468d96d2f6c31f9b50f172e46891d9fad9",
+      "scope": "independent of the base configuration"
+    }
+  },
+  "schema": "grid-research-control-configurations-v1",
+  "scope": "offline backtesting"
+}

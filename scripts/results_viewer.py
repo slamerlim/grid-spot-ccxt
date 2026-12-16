@@ -17,6 +17,7 @@ import pandas as pd  # type: ignore[import-untyped]
 import streamlit as st
 
 from scripts import research_sweep as runner
+from scripts import results_charts as plots
 from scripts import results_shortlist as shortlist
 from scripts import results_viewer_data as data
 from scripts import results_viewer_jobs as jobs
@@ -207,12 +208,12 @@ def column_config(
 
 def monthly_chart(
     rows: list[data.Row], keys: tuple[str, ...], title: str, *, bars: bool = False
-) -> alt.Chart:
+) -> alt.LayerChart:
     records = [
         {
             "month": row["month"],
             "series": data.BY_KEY[key].label,
-            "value": None if row.get(key) is None else float(row[key]),  # type: ignore[arg-type]
+            "value": row.get(key),
         }
         for row in rows
         for key in keys
@@ -223,12 +224,12 @@ def monthly_chart(
         x=alt.X(
             "month:O", title="Месяц (UTC)", sort=None, axis=alt.Axis(values=ticks, labelAngle=-45)
         ),
-        y=alt.Y("value:Q", title=None),
+        y=alt.Y("value:Q", title=None, scale=alt.Scale(padding=14)),
         color=alt.Color("series:N", title=None, legend=alt.Legend(orient="bottom")),
         tooltip=[
             alt.Tooltip("month:O", title="Месяц (UTC)"),
             alt.Tooltip("series:N", title="Показатель"),
-            alt.Tooltip("value:Q", title="Значение", format=",.6f"),
+            alt.Tooltip("value:Q", title="Значение", format=",.15~g"),
         ],
     )
     if bars:
@@ -237,7 +238,9 @@ def monthly_chart(
         )
     else:
         chart = chart.mark_line(point=True, invalid="break-paths-show-domains")
-    return cast(alt.Chart, chart.properties(title=title, height=240))
+    return plots.interactive(chart, "month", "value", series="series").properties(
+        title=title, height=280
+    )
 
 
 def open_double_clicked_configuration(
@@ -551,7 +554,7 @@ def detail_progress(path: str, identity: Any, config_id: str) -> None:
 
 def trajectory_chart(
     rows: list[dict[str, Any]], kind: str, title: str, peak_spent: Fraction
-) -> alt.Chart:
+) -> alt.LayerChart:
     records = []
     for row in rows:
         fields = (
@@ -571,26 +574,35 @@ def trajectory_chart(
                 {
                     "time": moment,
                     "order": row["detail"]["orders"][order],
-                    "value": float(100 * Fraction(value) / peak_spent),
+                    "value": 100 * Fraction(value) / peak_spent,
                 }
             )
     points = pd.DataFrame(records).drop_duplicates("order").sort_values("order")
     points["time"] = pd.to_datetime(points["time"], unit="ms", utc=True)
-    return cast(
-        alt.Chart,
+    points["utc"] = points["time"].dt.strftime("%Y-%m-%d %H:%M:%S.%f").str[:-3]
+    return plots.interactive(
         alt.Chart(points)
-        .mark_line()
+        .mark_line(clip=True)
         .encode(
-            x=alt.X("time:T", title="Месяц (UTC)", axis=alt.Axis(format="%Y-%m")),
-            y=alt.Y("value:Q", title="Доля пика spent за всю историю, %"),
+            x=alt.X(
+                "time:T",
+                title="Месяц (UTC)",
+                axis=plots.MONTH_AXIS,
+                scale=alt.Scale(type="utc", padding=14),
+            ),
+            y=alt.Y(
+                "value:Q", title="Доля пика spent за всю историю, %", scale=alt.Scale(padding=14)
+            ),
             order="order:Q",
             tooltip=[
-                alt.Tooltip("time:T", title="Время UTC", format="%Y-%m-%d %H:%M:%S"),
-                alt.Tooltip("value:Q", title="Доля пика spent за всю историю, %", format=",.6f"),
+                alt.Tooltip("utc:N", title="Время UTC"),
+                alt.Tooltip("value:Q", title="Доля пика spent за всю историю, %", format=",.15~g"),
             ],
-        )
-        .properties(title=title, height=280),
-    )
+        ),
+        "time",
+        "value",
+        zoom=True,
+    ).properties(title=title, height=280)
 
 
 def configuration_body(path: str, identity: Any, config_id: str) -> None:
@@ -1193,21 +1205,6 @@ def accounting_card(
         parameters = profile["parameters"]
     elif parameters is not None and parameters.get("id") != cid:
         raise ValueError("Описание стратегии привязано к другой конфигурации.")
-    if parameters is not None:
-        with st.expander("Стратегия и правила"):
-            if pub.manifest.get("crossing_policy") == "distinct_float32":
-                rules = strategy_rules(parameters, limit_orders=True, strict_crossing=True)
-            elif limit_orders:
-                rules = strategy_rules(parameters, limit_orders=True)
-            else:
-                rules = strategy_rules(parameters)
-            for title, body in rules:
-                st.markdown(f"**{title}**\n\n{body}")
-    else:
-        st.caption(
-            "Минимальный лот пары. Комиссия каждой стороны — 0,2%. После обычных "
-            "сделок проверяются глобальный и биржевые TP."
-        )
     if limit_orders:
         st.caption(f"Открытых позиций на конец периода · {raw['open_positions']}")
         st.caption(
@@ -1245,18 +1242,35 @@ def accounting_card(
     ):
         if raw.get(denom) is not None and not Fraction(raw[denom]):
             st.caption(f"{label} нулю. Проценты от этой базы не определены.")
-    compare = st.checkbox("Сравнить оба порядка цен по месяцам", value=group == "shortlist")
-    paths = {order: (pub.months(group, period, order, scope, cid), raw)}
-    if compare:
-        other = "olhc" if order == "ohlc" else "ohlc"
-        paths[other] = (
-            pub.months(group, period, other, scope, cid),
-            pub.row(group, period, other, scope, cid),
-        )
-    primary_charts = av.monthly_results(paths, units)
+    primary_charts = st.container()
     free_peak = results_accounting.base_free_peak(pub, group, period, order, scope, cid)
     av.spot_balance_table(raw, units, free_peak)
     av.financial_charts(pub, group, period, order, scope, cid, raw, units, primary=primary_charts)
+    if pub.manifest.get("leader_parameters"):
+        from scripts.results_gallery_view import venue_table
+
+        st.subheader("Биржи и TP", anchor="execution")
+        venue_table(
+            {v: pub.row(group, period, order, v, cid) for v in pub.manifest["venues"]}, units
+        )
+    st.subheader("Стратегия", anchor="strategy")
+    if parameters is not None:
+        with st.expander("Стратегия и правила"):
+            if pub.manifest.get("entry_model") == "immediate_seed_limit_v1":
+                rules = strategy_rules(parameters, limit_orders=True, immediate_seed=True)
+            elif pub.manifest.get("crossing_policy") == "distinct_float32":
+                rules = strategy_rules(parameters, limit_orders=True, strict_crossing=True)
+            elif limit_orders:
+                rules = strategy_rules(parameters, limit_orders=True)
+            else:
+                rules = strategy_rules(parameters)
+            for title, body in rules:
+                st.markdown(f"**{title}**\n\n{body}")
+    else:
+        st.caption(
+            "Минимальный лот пары. Комиссия каждой стороны — 0,2%. После обычных "
+            "сделок проверяются глобальный и биржевые TP."
+        )
     if profile is not None:
         with st.expander("Итоги десятки для обоих порядков цен"):
             st.dataframe(
@@ -1268,9 +1282,10 @@ def accounting_card(
             )
 
 
-def accounting_leader_page(pub: Any) -> None:
-    from scripts import results_accounting_view as av
+def accounting_leader_page(pub: Any, initial_order: str = "ohlc") -> None:
+    from scripts.results_accounting import annual_rp_per_month
     from scripts.results_shortlist_detail import ORDERS
+    from scripts.results_viewer_units import choose_units
 
     group, period = "shortlist", "overall"
     cid = pub.manifest["leader_parameters"]["id"]
@@ -1284,29 +1299,36 @@ def accounting_leader_page(pub: Any) -> None:
         f"{start_day:%d.%m.%Y} — {last_day:%d.%m.%Y} UTC · "
         "Строгое пересечение LIMIT-цены · пустой старт"
     )
-    st.markdown("**Средний месячный RP портфеля**")
-    orders = ("ohlc", "olhc")
-    rows = {order: pub.row(group, period, order, "total", cid) for order in orders}
-    for column, (order, row) in zip(st.columns(2), rows.items(), strict=True):
-        rate = 100 * Fraction(row["rp"]) / (12 * Fraction(row["spent_max"]))
-        column.metric(ORDERS[order], f"{float(rate):.2f}%".replace(".", ","))
-    st.caption("Годовой чистый RP после обеих комиссий делится на 12 и на годовой пик spent.")
-
-    st.markdown("**Максимальная просадка портфеля**")
-    for column, (order, row) in zip(st.columns(2), rows.items(), strict=True):
-        drawdown = av.money(row.get("max_drawdown"), Fraction(row["spent_max"]), "pct")
-        value = "—" if drawdown is None else f"{float(drawdown):.2f}%".replace(".", ",")
-        column.metric(ORDERS[order], value)
-    st.caption(
-        "Наибольшее падение чистого накопленного PnL от предыдущего максимума, "
-        "в процентах от пика spent за год."
-    )
-
+    if pub.manifest.get("entry_model") == "immediate_seed_limit_v1":
+        st.caption(
+            f"Исходная конфигурация {cid} · {pub.manifest['source_count']:,} пар · "
+            f"{len(pub.manifest['venues'])} бирж · риск-менеджмент отключён".replace(",", " ")
+        )
     scopes = {"total": "Весь портфель", **{v: v.upper() for v in pub.manifest["venues"]}}
+    orders = ("ohlc", "olhc")
     scope_col, order_col, units_col = st.columns(3)
     scope = scope_col.selectbox("Результат", list(scopes), format_func=scopes.__getitem__)
-    order = order_col.selectbox("Порядок цен", orders, format_func=ORDERS.__getitem__)
-    units = units_col.selectbox("Единицы", list(av.UNITS), format_func=av.UNITS.__getitem__)
+    order = order_col.selectbox(
+        "Порядок цен", orders, index=orders.index(initial_order), format_func=ORDERS.__getitem__
+    )
+    with units_col:
+        units = choose_units()
+
+    from scripts.build_results_gallery import holding_stats
+    from scripts.results_gallery_view import nav, order_summary
+
+    nav()
+    rows = {o: dict(pub.row(group, period, o, scope, cid)) for o in orders}
+    for row in rows.values():
+        row.update(holding_stats(row))
+        row["monthly_rp_usdt"] = annual_rp_per_month(row, "usdt")
+        row["monthly_rp_pct"] = annual_rp_per_month(row)
+    order_summary(rows, units, scope, annual_control=True)
+    st.caption(
+        "Средний RP за год учитывает все 12 месяцев. Просадка показывает наибольшее "
+        "падение чистого накопленного PnL от предыдущего максимума."
+    )
+
     accounting_card(pub, group=group, period=period, scope=scope, order=order, units=units, cid=cid)
 
 
@@ -1343,7 +1365,7 @@ def accounting_page(path: Path) -> None:
     st.title("GRID — результаты бэктеста")
     if cid:
         if os.environ.get("GRID_RESULTS_HOME"):
-            st.html('<a href="./" target="_self">← На главную</a>')
+            st.html(f'<a href="./?units={units}" target="_self">← На главную</a>')
         else:
             back = escape("?" + urlencode(selection), quote=True)
             st.html(f'<a href="{back}" target="_self">← К таблице</a>')
@@ -1559,6 +1581,52 @@ def accounting_page(path: Path) -> None:
 def main() -> None:
     st.set_option("client.disableDataExport", True)
     st.set_page_config(page_title="GRID — результаты", page_icon="📊", layout="wide")
+    from scripts.s08_comparison import CONTROL, public_root
+
+    if (public_root() / "current.json").is_file():
+        from scripts.s08_view import comparison_page, control_page
+
+        st.navigation(
+            [
+                st.Page(home_page, title="GRID", default=True),
+                st.Page(control_page, title=CONTROL, url_path=CONTROL),
+                st.Page(
+                    comparison_page, title="Сравнение вариантов", url_path=CONTROL + "-results"
+                ),
+            ],
+            position="hidden",
+        ).run()
+    else:
+        home_page()
+
+
+def home_page() -> None:
+    if (pointer := os.environ.get("GRID_RESULTS_GALLERY")) and (
+        not st.query_params.get("config") or st.query_params.get("record")
+    ):
+        from scripts import results_gallery_view
+        from scripts.s08_comparison import card_path, public_root
+
+        def native_card(kind: str, order: str, source: str, digest: str) -> None:
+            if kind == "s08":
+                path, sha = card_path(public_root())
+            elif kind == "leader":
+                path = Path(os.environ["GRID_RESULTS_HOME"])
+                sha = os.environ["GRID_RESULTS_HOME_SHA256"]
+            else:
+                raise ValueError("Неизвестная архивная карточка")
+            if path != Path(source) or sha != digest:
+                raise ValueError("Ссылка на часовую карточку относится к другой публикации")
+            pub = accounting_publication(
+                str(path), (data.stamp(path), data.stamp(Path(__file__))), digest
+            )
+            accounting_leader_page(pub, initial_order=order)
+
+        try:
+            results_gallery_view.page(Path(pointer), native_card)
+        except (OSError, ValueError, TypeError, KeyError, zlib.error) as error:
+            st.error(f"Не удалось прочитать архив результатов: {error}")
+        return
     if home := os.environ.get("GRID_RESULTS_HOME"):
         from scripts import results_accounting
 

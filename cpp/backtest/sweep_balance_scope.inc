@@ -2,9 +2,11 @@
 // scope share its exact Scale. Cash OHLC is kept relative to zero until the
 // venue capital can be derived from the whole replay.
 struct BalanceScope {
+    static constexpr std::int64_t hour_ms = 3'600'000, day_ms = 24 * hour_ms;
+    std::int64_t interval_ms = hour_ms;
     using Point = std::array<Integer, 9>;
     using Candle = std::array<Point, 4>; // open, high, low, close
-    std::int64_t begin = 0, end = 0, run_start = 0, last_minute = -1, hour = -1;
+    std::int64_t begin = 0, end = 0, run_start = 0, last_minute = -1, bucket = -1;
     std::int64_t first_buy_replacement_ms = -1;
     Integer held_spent, capital, quote_used, base_free, last_quote_used, last_base_free;
     std::map<Integer, std::int64_t> weights;
@@ -47,11 +49,13 @@ struct BalanceScope {
             for (const auto& edge : candle) prices.push_back(scale.render(edge[k]));
             rows.push_back(std::move(prices));
         }
-        return {{"scope_index", scope}, {"kind", "balance_hour_v1"}, {"hour_ms", hour},
+        const bool daily = interval_ms == day_ms;
+        return {{"scope_index", scope}, {"kind", daily ? "balance_day_v1" : "balance_hour_v1"},
+                {daily ? "day_ms" : "hour_ms", bucket},
                 {"ohlc", std::move(rows)}};
     }
     void new_candle(const Point& first, std::int64_t t) {
-        hour = t - t % 3600000; candle.fill(first);
+        bucket = t - t % interval_ms; candle.fill(first);
     }
     void set_close(std::size_t field, const Integer& value) {
         if (value > candle[1][field]) candle[1][field] = value;
@@ -59,7 +63,7 @@ struct BalanceScope {
         candle[3][field] = value;
     }
     bool observe_mark(const Metrics& m, const Integer& pnl, std::int64_t timestamp) {
-        if (hour != timestamp - timestamp % 3600000) return false;
+        if (bucket != timestamp - timestamp % interval_ms) return false;
         last_minute = timestamp - timestamp % minute_ms;
         if (m.value != candle[3][5]) {
             set_close(0, pnl);
@@ -68,29 +72,29 @@ struct BalanceScope {
         }
         return true;
     }
-    void quiet_hours(std::size_t scope, const Scale& scale, const Point& carried,
+    void quiet_buckets(std::size_t scope, const Scale& scale, const Point& carried,
                      std::int64_t first, std::int64_t limit, std::vector<J>& pending) {
         if (first >= limit) return;
         new_candle(carried, first);
         auto row = candle_row(scope, scale);
-        row["repeat_hours"] = 1 + (limit - first - 1) / 3600000;
+        row["repeat_buckets"] = 1 + (limit - first - 1) / interval_ms;
         pending.push_back(std::move(row));
     }
-    void observe_hour(std::size_t scope, const Scale& scale, const Point& value,
+    void observe_bucket(std::size_t scope, const Scale& scale, const Point& value,
                       std::int64_t timestamp, std::vector<J>& pending) {
         const auto minute = timestamp - timestamp % minute_ms;
-        const auto next = minute - minute % 3600000;
-        if (hour != next) {
-            if (hour >= 0) {
+        const auto next = minute - minute % interval_ms;
+        if (bucket != next) {
+            if (bucket >= 0) {
                 pending.push_back(candle_row(scope, scale));
                 auto carried = candle[3];
-                // Quiet hours inside the reporting horizon have constant balances.
-                quiet_hours(scope, scale, carried, hour + 3600000, next, pending);
+                // Quiet intervals inside the reporting horizon have constant balances.
+                quiet_buckets(scope, scale, carried, bucket + interval_ms, next, pending);
                 new_candle(last_minute + minute_ms < minute && next < minute ? carried : value, minute);
             } else {
                 const Point zero;
                 new_candle(zero, begin);
-                quiet_hours(scope, scale, zero, hour, next, pending);
+                quiet_buckets(scope, scale, zero, bucket, next, pending);
                 new_candle(minute == begin || minute == next ? value : zero, minute);
             }
         }
@@ -101,27 +105,27 @@ struct BalanceScope {
         candle[3] = value;
         last_minute = minute;
     }
-    void finish_hours(std::size_t scope, const Scale& scale, std::int64_t limit,
+    void finish_buckets(std::size_t scope, const Scale& scale, std::int64_t limit,
                       std::vector<J>& pending) {
         if (limit <= begin) return;
-        if (hour < 0) { const Point zero; new_candle(zero, begin); }
+        if (bucket < 0) { const Point zero; new_candle(zero, begin); }
         pending.push_back(candle_row(scope, scale));
         const auto carried = candle[3];
-        quiet_hours(scope, scale, carried, hour + 3600000, limit, pending);
-        hour = -1;
+        quiet_buckets(scope, scale, carried, bucket + interval_ms, limit, pending);
+        bucket = -1;
     }
     J save(bool include_histogram = true) const {
         J histogram = J::array(), edges = J::array();
         if (include_histogram) for (const auto& [amount, count] : weights)
             histogram.push_back(J::array({amount.str(), count}));
-        if (hour >= 0) for (const auto& edge : candle) {
+        if (bucket >= 0) for (const auto& edge : candle) {
             J values = J::array();
             for (const auto& amount : edge) values.push_back(amount.str());
             edges.push_back(std::move(values));
         }
         auto row = J::array({begin, end, run_start, held_spent.str(), capital.str(), quote_used.str(),
             base_free.str(), last_quote_used.str(), last_base_free.str(), std::move(histogram),
-            last_minute, hour, std::move(edges), dirty});
+            last_minute, bucket, std::move(edges), dirty});
         if (first_buy_replacement_ms >= 0) row.push_back(first_buy_replacement_ms);
         return row;
     }
@@ -145,11 +149,11 @@ struct BalanceScope {
             duration += count;
         }
         require(duration == (run_start - begin) / minute_ms, "balance checkpoint minutes mismatch");
-        last_minute = row.at(10); hour = row.at(11); const auto& edges = row.at(12);
-        require(edges.is_array() && edges.size() == (hour < 0 ? 0U : 4U), "invalid balance checkpoint hours");
-        if (hour >= 0) {
-            require(hour % 3600000 == 0 && last_minute >= hour && last_minute < hour + 3600000 &&
-                    last_minute >= begin && last_minute < end, "invalid balance checkpoint hour");
+        last_minute = row.at(10); bucket = row.at(11); const auto& edges = row.at(12);
+        require(edges.is_array() && edges.size() == (bucket < 0 ? 0U : 4U), "invalid balance checkpoint intervals");
+        if (bucket >= 0) {
+            require(bucket % interval_ms == 0 && last_minute >= bucket && last_minute < bucket + interval_ms &&
+                    last_minute >= begin && last_minute < end, "invalid balance checkpoint bucket");
             for (std::size_t i = 0; i < 4; ++i) {
                 require(edges.at(i).size() == candle[i].size(), "invalid balance checkpoint candle");
                 for (std::size_t k = 0; k < candle[i].size(); ++k)

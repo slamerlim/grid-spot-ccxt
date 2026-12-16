@@ -1,4 +1,5 @@
 #include "history.hpp"
+#include "futures_replay.hpp"
 #include "market.hpp"
 #include "trace.hpp"
 #include "study.hpp"
@@ -32,6 +33,7 @@ void usage() {
               << "grid_backtest trace TRACE_TSV_FILE\n"
               << "grid_backtest bars BAR_TSV_FILE\n"
               << "grid_backtest replay STUDY_TSV_FILE\n"
+              << "grid_backtest futures-replay DATASET_JSON_FILE\n"
               << "grid_backtest compare-reference CONFIG_JSON_FILE\n"
               << "grid_backtest research-sweep PLAN_JSON_FILE\n"
               << "grid_backtest selection-features PLAN_JSON_FILE\n"
@@ -50,7 +52,9 @@ int main(int argc, char** argv) {
         if (command == "compare-reference" && argc == 3) return grid::comparison::run(argv[2]);
         if (command == "research-sweep" && argc == 3) return grid::sweep::run(argv[2]);
         if (command == "selection-features" && argc == 3) return grid::sweep::selection::prepare_features(argv[2]);
-        if (command == "scan" && argc >= 3 && argc <= 5) {
+        if (command == "futures-replay" && argc == 3) {
+            grid::futures::replay(argv[2], std::cout);
+        } else if (command == "scan" && argc >= 3 && argc <= 5) {
             bool gaps = false;
             std::string digest;
             for (int index = 3; index < argc; ++index) {

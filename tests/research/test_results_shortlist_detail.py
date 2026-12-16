@@ -147,7 +147,7 @@ def test_dual_role_card_for_portfolio_and_venue() -> None:
     assert not app.selectbox
     charts = app.get("vega_lite_chart")
     assert len(charts) == 3
-    equity = json.loads(charts[0].proto.spec)
+    equity = json.loads(charts[0].proto.spec)["layer"][0]
     assert equity["encoding"]["x"]["sort"] == ["Старт · 2026-01", "2026-01", "2026-02", "2026-03"]
     assert equity["encoding"]["y"]["field"] == "equity"
     app = open_detail(row, "gate", "overall")
@@ -156,7 +156,7 @@ def test_dual_role_card_for_portfolio_and_venue() -> None:
     charts = app.get("vega_lite_chart")
     assert len(charts) == 3
     for chart, field in zip(charts[1:], ("return_pct", "closing_spent_pct"), strict=True):
-        spec = json.loads(chart.proto.spec)
+        spec = json.loads(chart.proto.spec)["layer"][0]
         assert spec["mark"]["type"] == "bar"
         assert spec["encoding"]["y"]["field"] == detail._label(field)
 

@@ -48,6 +48,7 @@ SOURCE_FILES = (
     "cpp/backtest/sweep.cpp",
     "cpp/backtest/sweep_balance_scope.inc",
     "cpp/backtest/sweep_balance_observer.inc",
+    "cpp/backtest/sweep_monthly_holding.inc",
     "cpp/backtest/sweep_limit_orders.inc",
     "cpp/backtest/sweep.hpp",
     "cpp/backtest/sweep_units.cpp",
@@ -171,6 +172,9 @@ class DetailCatalog:
 
     def rows(self, kind: str, scope: str | None = None) -> Iterator[dict[str, Any]]:
         sql = "SELECT offset,size,sha256 FROM records WHERE kind=?"
+        # Many daily opens, closes and reserves repeat. Cache immutable decoded
+        # values for this scan only, after verifying each frame's bytes.
+        decode = lru_cache(maxsize=4096)(_ext) if kind == "days" else _ext
         args: tuple[Any, ...] = (kind,)
         if scope is not None:
             sql += " AND scope=?"
@@ -186,7 +190,7 @@ class DetailCatalog:
                 raw = matrix._verified_payload_bytes(payload, checksum)
             except zlib.error as error:
                 raise ValueError("Повреждено сжатие подробностей") from error
-            values = msgpack.unpackb(raw, raw=False, ext_hook=_ext, strict_map_key=True)
+            values = msgpack.unpackb(raw, raw=False, ext_hook=decode, strict_map_key=True)
             yield dict(zip(self.fields[kind], values, strict=True))
 
     def close(self) -> None:

@@ -1,5 +1,5 @@
 // Configuration-owned observer; no calculation below grants execution permission.
-bool balance_enabled = false, balance_hourly = false;
+bool balance_enabled = false, balance_series = false, balance_daily = false;
 std::vector<BalanceScope> balances;
 std::vector<Integer> pair_reserves, pair_unreserved_base;
 std::vector<Integer> venue_to_portfolio;
@@ -8,15 +8,25 @@ std::vector<Integer> venue_to_portfolio;
 // events can see the actual intermediate totals without posting trades twice.
 const Pair* balance_point_pair = nullptr;
 Integer balance_point_cash, balance_point_value, balance_point_rp;
-std::vector<Integer> balance_pair_mark_changes, balance_remaining_mark_changes;
+// Only open positions can revalue. Store their converted deltas once, in the
+// same source order as the merged block. Both caches are rebuilt on restore.
+struct BalanceDelta {
+    std::size_t row;
+    Integer portfolio, venue;
+};
+std::vector<std::size_t> balance_open;
+std::vector<BalanceDelta> balance_deltas;
+std::size_t balance_cursor = 0, balance_next_row = std::numeric_limits<std::size_t>::max();
+std::vector<Integer> balance_remaining_mark_changes;
 
 void bind_balances(const std::vector<Source>& sources) {
     if (!balance_enabled) return;
     balances.resize(venues.size() + 1);
+    if (balance_daily) for (auto& b : balances) b.interval_ms = BalanceScope::day_ms;
     balances[0].start(chart_origin, performance_window_end);
     pair_reserves.resize(pairs.size()); pair_unreserved_base.resize(pairs.size());
-    if (balance_hourly && limit_orders) {
-        balance_pair_mark_changes.resize(pairs.size());
+    if (balance_series && limit_orders) {
+        balance_open.reserve(pairs.size());
         balance_remaining_mark_changes.resize(balances.size());
     }
     venue_to_portfolio.resize(venues.size());
@@ -45,14 +55,28 @@ void balance_set_free(Pair& p, const Source& source, Integer free_value) {
     venue.base_free += change * source.to_venue; all.base_free += change * source.to_total;
     previous = std::move(free_value); venue.dirty = all.dirty = true;
 }
+Integer resting_quote(const Pair& p, const Source& source) const {
+    const auto cost = [&](const Rational& price) {
+        const auto unit = source.money_scale.encode(price * source.rules.amount_tick);
+        return source.rules.minimum(unit, source.minimum_cost_units) * unit;
+    };
+    auto reserved = cost(p.buy);
+    for (const auto& b : p.lower) reserved += cost(b.price);
+    if (resting_grid_buys > 1) {
+        // quote_used tracks order principal. Include both held and pending
+        // purchase fees in the independent ladder funding check.
+        const auto committed = p.metrics.spent + reserved;
+        require(allocation(p).planned && source.money_scale.decode(committed + committed / Integer(500)) <=
+                allocation(p).cycle_limit, "resting BUYs exceed the funded grid");
+    }
+    return reserved;
+}
 void balance_sync_quote(Pair& p, const Source& source, bool permitted) {
-    if (limit_orders && scope_is_exiting(source.venue_index)) permitted = false;
+    if (limit_orders && pair_exit_blocks_buy(p, source.venue_index)) permitted = false;
+    if (strict_grid && !permitted) p.withdraw_buy();
     if (p.balance_order_dirty || permitted != p.balance_buy_permitted) {
         Integer cost;
-        if (permitted && p.buy.sign() > 0) {
-            const auto unit_cost = source.money_scale.encode(p.buy * source.rules.amount_tick);
-            cost = source.rules.minimum(unit_cost, source.minimum_cost_units) * unit_cost;
-        }
+        if (permitted && p.buy.sign() > 0) cost = resting_quote(p, source);
         balance_set_quote(p, source, std::move(cost));
         p.balance_order_dirty = false; p.balance_buy_permitted = permitted;
     }
@@ -74,38 +98,59 @@ void balance_sync_order(Pair& p, const Source& source, bool permitted = true, bo
 // (two positions moving by equal and opposite amounts are a simple example).
 void balance_phase_marks(const Block& block, std::size_t begin, std::size_t end, unsigned phase,
                          std::int64_t) {
-    for (auto row = begin; row < end; ++row) {
+    balance_deltas.clear();
+    balance_cursor = 0;
+    const auto prepare = [&](std::size_t row) {
         const auto& record = block.records[row];
         const auto index = record.source;
+        const auto& pair = pairs[index];
+        if (record.prices[phase] == pair.last_bits || pair.quantity.sign() == 0) return;
         const auto& mark = record.coefficients[phase];
-        auto& pair = pairs[index];
         const auto& source = *pair.source;
-        auto& change = balance_pair_mark_changes[index];
-        if (pair.quantity.sign() == 0 || record.prices[phase] == pair.last_bits) {
-            change = Integer();
-            continue;
-        }
-        change = pair.quantity * mark - pair.metrics.value;
-        balance_remaining_mark_changes[0] += change * source.to_total;
-        balance_remaining_mark_changes[source.venue_index + 1] += change * source.to_venue;
+        const auto change = pair.quantity * mark - pair.metrics.value;
+        const auto& delta = balance_deltas.emplace_back(BalanceDelta{row, change * source.to_total, change * source.to_venue});
+        balance_remaining_mark_changes[0] += delta.portfolio;
+        balance_remaining_mark_changes[source.venue_index + 1] += delta.venue;
         if (pair.quantity != pair.accepted_sell_lots)
-            balance_set_free(pair, source, (pair.quantity - pair.accepted_sell_lots) * mark);
+            balance_set_free(pairs[index], source, (pair.quantity - pair.accepted_sell_lots) * mark);
+    };
+    // The merger orders records by (timestamp, source). For a sparse book
+    // search only for held markets, including ones no longer in the top set.
+    if (balance_open.size() * 8 < end - begin) {
+        const auto* first = block.records.data();
+        const auto* it = first + begin;
+        const auto* limit = first + end;
+        for (auto index : balance_open) {
+            it = std::lower_bound(it, limit, index, [](const Record& r, std::size_t i) { return r.source < i; });
+            if (it == limit) break;
+            if (it->source == index) prepare(static_cast<std::size_t>(it++ - first));
+        }
+    } else {
+        for (auto row = begin; row < end; ++row) prepare(row);
     }
+    balance_next_row = balance_deltas.empty() ? end : balance_deltas.front().row;
 }
-void balance_consume_mark(std::size_t index, const Source& source) {
-    const auto& change = balance_pair_mark_changes[index];
-    if (change.sign() == 0) return;
-    balance_remaining_mark_changes[0] -= change * source.to_total;
-    balance_remaining_mark_changes[source.venue_index + 1] -= change * source.to_venue;
+void balance_consume_mark(const Source& source, std::size_t end) {
+    const auto& delta = balance_deltas[balance_cursor++];
+    balance_remaining_mark_changes[0] -= delta.portfolio;
+    balance_remaining_mark_changes[source.venue_index + 1] -= delta.venue;
+    balance_next_row = balance_cursor == balance_deltas.size() ? end : balance_deltas[balance_cursor].row;
 }
 void balance_before_point(Pair& p, const Source& source, const Integer& mark, std::int64_t timestamp) {
     require(balance_point_pair == nullptr, "nested balance observations");
     balance_point_pair = &p;
     balance_point_cash = p.metrics.cash_basis;
-    if (balance_hourly) {
+    if (balance_series) {
         balance_point_value = p.metrics.value;
         balance_point_rp = BalanceScope::realized_net(p.metrics);
         balance_snapshot(p, source, mark, timestamp);
+    } else {
+        // A ranking change can restore a BUY reserve just before a SELL
+        // releases cash in the same phase. Sample the pre-fill requirement
+        // exactly as the series observer does. Portfolio funding sums venues.
+        auto& scope = balances[source.venue_index + 1];
+        if (scope.dirty && timestamp >= scope.begin && timestamp < scope.end)
+            scope.observe_cash(venues[source.venue_index].cash_basis);
     }
 }
 void balance_after_point() { balance_point_pair = nullptr; }
@@ -116,12 +161,12 @@ void balance_snapshot(Pair& p, const Source& source, const Integer& mark, std::i
     balance_set_free(p, source, (p.quantity - p.accepted_sell_lots) * mark);
     // A SELL acknowledgement only redistributes owned base. Summary runs do
     // not need intermediate prices or a redundant cash-capital calculation.
-    if (!balance_hourly && !cash_or_quote_changed) return;
+    if (!balance_series && !cash_or_quote_changed) return;
     require(!balance_point_pair || balance_point_pair == &p, "misattributed balance observation");
     Integer cash_change, value_change, rp_change;
     if (balance_point_pair) {
         cash_change = p.metrics.realized - p.metrics.spent - p.metrics.fees - balance_point_cash;
-        if (balance_hourly) {
+        if (balance_series) {
             value_change = p.quantity * mark - balance_point_value;
             rp_change = BalanceScope::realized_net(p.metrics) - balance_point_rp;
         }
@@ -131,31 +176,48 @@ void balance_snapshot(Pair& p, const Source& source, const Integer& mark, std::i
         if (timestamp < b.begin || timestamp >= b.end) return;
         const auto cash = m.cash_basis + cash_change * factor;
         b.observe_cash(cash);
-        if (!balance_hourly) return;
+        if (!balance_series) return;
         const auto value = m.value + value_change * factor + balance_remaining_mark_changes[index];
         require(b.base_free.sign() >= 0 && b.base_free <= value, "invalid aggregate free base");
-        b.observe_hour(index, *m.scale, {
+        b.observe_bucket(index, *m.scale, {
             cash + value, BalanceScope::realized_net(m) + rp_change * factor,
             cash, cash - b.quote_used, b.quote_used, value, b.base_free, value - b.base_free,
             // Spent and its reported peak are sampled after all simultaneous
             // markets have traded. A BUY in one market preceding a SELL in a
             // different one must not create a source-order-dependent peak.
             b.held_spent}, timestamp, pending_series);
+        if (!joint.marks.empty()) joint.sample(index, timestamp, b.candle[3], false);
     };
     sample(0, total, source.to_total);
     sample(source.venue_index + 1, venues[source.venue_index], source.to_venue);
 }
-void balance_buy_event(Pair& p, const Source& source, const Integer& mark, std::int64_t timestamp) {
+void balance_buy_event(Pair& p, const Source& source, const Integer& mark, std::int64_t timestamp,
+                       const Integer& principal) {
     if (!balance_enabled) return;
+    if (balance_series) {
+        const auto index = static_cast<std::size_t>(&p - pairs.data());
+        auto it = std::lower_bound(balance_open.begin(), balance_open.end(), index);
+        if (it == balance_open.end() || *it != index) balance_open.insert(it, index);
+    }
     if (p.accepted_sell_lots.sign() > 0) {
         for (auto* scope : {&balances[0], &balances[1 + source.venue_index]})
             if (scope->first_buy_replacement_ms < 0) scope->first_buy_replacement_ms = timestamp;
     }
-    balance_set_quote(p, source, Integer());
+    if (!p.lower.empty()) {
+        const auto& previous = pair_reserves.at(static_cast<std::size_t>(&p - pairs.data()));
+        require(previous > principal, "unfunded remaining BUYs");
+        balance_set_quote(p, source, previous - principal);
+    } else balance_set_quote(p, source, Integer());
     p.balance_order_dirty = true;
     balance_snapshot(p, source, mark, timestamp);
 }
 void balance_sell_event(Pair& p, const Source& source, const Integer& mark, std::int64_t timestamp) {
+    if (balance_series) {
+        const auto index = static_cast<std::size_t>(&p - pairs.data());
+        auto it = std::lower_bound(balance_open.begin(), balance_open.end(), index);
+        require(it != balance_open.end() && *it == index, "missing open balance at SELL");
+        balance_open.erase(it);
+    }
     if (balance_enabled) balance_snapshot(p, source, mark, timestamp);
 }
 void balance_seed_order(Pair& p, const Source& source, const Integer& cost,
@@ -188,14 +250,14 @@ void observe_balance(std::size_t index, const Metrics& metrics, std::int64_t tim
     if (timestamp < scope.begin || timestamp >= scope.end) return;
     const bool changed = scope.dirty;
     if (changed) scope.track(metrics, timestamp);
-    if (balance_hourly && (changed || !scope.observe_mark(metrics, pnl, timestamp)))
-        scope.observe_hour(index, *metrics.scale, scope.point(metrics, pnl), timestamp, pending_series);
+    if (balance_series && (changed || !scope.observe_mark(metrics, pnl, timestamp)))
+        scope.observe_bucket(index, *metrics.scale, scope.point(metrics, pnl), timestamp, pending_series);
 }
-void flush_balance_hours(std::int64_t until) {
-    if (!balance_hourly) return;
+void flush_balance_series(std::int64_t until) {
+    if (!balance_series) return;
     for (std::size_t i = 0; i < balances.size(); ++i) {
         auto& scope = balances[i];
-        scope.finish_hours(i, *(i == 0 ? total : venues[i - 1]).scale, std::min(until, scope.end), pending_series);
+        scope.finish_buckets(i, *(i == 0 ? total : venues[i - 1]).scale, std::min(until, scope.end), pending_series);
     }
 }
 J balance_report(std::int64_t until, const std::vector<std::string>& names) const {
@@ -253,6 +315,7 @@ void restore_balances(const J& state) {
     require(state.at("scopes").size() == balances.size() && state.at("pairs").size() == pairs.size(),
             "balance checkpoint roster mismatch");
     for (std::size_t i = 0; i < balances.size(); ++i) balances[i].restore(state.at("scopes").at(i));
+    balance_open.clear();
     std::vector<Integer> check_quote(balances.size()), check_base(balances.size());
     for (std::size_t i = 0; i < pairs.size(); ++i) {
         const auto& row = state.at("pairs").at(i);
@@ -262,6 +325,7 @@ void restore_balances(const J& state) {
         require(pair_reserves[i].sign() >= 0 && pair_unreserved_base[i].sign() >= 0 &&
                 pair_unreserved_base[i] <= p.metrics.value, "invalid balance checkpoint pair amounts");
         if (limit_orders) {
+            if (balance_series && p.quantity.sign() > 0) balance_open.push_back(i);
             const auto free_lots = p.quantity - p.accepted_sell_lots;
             require(free_lots.sign() == 0 || p.last_bits != 0, "restored free base lacks a mark");
             const auto free_value = free_lots.sign() == 0 ? Integer() :

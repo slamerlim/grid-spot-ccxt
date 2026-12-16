@@ -1748,3 +1748,787 @@ The live loopback viewer was restarted once without changing its publication.
 Six Chromium checks passed, including the −60% legacy column, single/double
 click distinction, native sorting and scrolling, with no page errors. Evidence
 is in `browser/browser-receipt.json` under the same new artifact directory.
+
+## Matched global TP pair release
+
+The offline aggregate LIMIT sweep accepts the optional plan flag
+`release_closed_pairs_on_global_tp_v1`. At a global TP signal the pairs with open
+inventory own their original exit orders until they fill. An empty pair or a pair
+that has completed its sale can use the ordinary strategy at its next observed price.
+The selected risk policy governs every BUY. A venue restarts its TP cycle after its
+last original SELL, and the global cycle restarts after the last original portfolio
+SELL. Positions opened in the meantime carry their original costs. At restart, the
+baseline includes realized profits and losses after both fees on closed positions.
+The new cycle's initial peak is its actual open spent. Lifetime RP and its calendar
+attribution continue across these boundaries. The per-scope
+`pending_original_positions` field distinguishes the original exit from the total
+open inventory and can be checked against the saved per-pair ownership.
+
+The four-base experiment pairs every new result with the archived control for the
+same inputs, risk setting and intraminute order. It uses the approved 5,212-source
+template and the annual and two-year selection feature files. The output directory
+contains the frozen native source and binary, the verified inputs in `study.json`,
+compressed exact controls, and separate group progress and receipts. To continue an
+interrupted group explicitly, invoke the saved `runner.py run RUN_DIR` with the project
+interpreter and project on PYTHONPATH. After all four groups pass, run
+`python -m scripts.global_tp_release_report RUN_DIR` for the independently verified
+pairwise report. A completed comparison has a `VERIFIED` publication receipt.
+
+## Top size and review frequency
+
+The offline selection feature plan accepts `grid-portfolio-selection-features-v2`
+with `bar_minutes` set to 15, 30, 60, 120 or 240. Only consecutive, completed
+UTC minutes contribute a bar close. A gap restarts the rolling statistics.
+Return volatility and trend use seven days and drawdown uses 30 days. The
+producer writes hash-checked time slices of at most 4 GiB. One feature set
+serves both execution paths and all configurations with that bar size.
+`selection_review_minutes` on the sweep plan controls when the ranking changes.
+It must be a multiple of the signal bar. The hourly v1 cache remains readable.
+
+`scripts/run_top_cadence.py` freezes two base configurations, the top 5, 10,
+20, 40, 80 and 92, and the fixed and square-root ladder settings. Each setting
+is replayed at both price orders over independent 12- and 24-month empty starts.
+The two controls with selection disabled are replayed once per path. The
+controller's `controls` action reconciles 16 trajectories against their archived
+monthly results and trade hashes. Its `run` action reuses verified groups and
+resumes interrupted work from a compatible checkpoint.
+
+`python -m scripts.top_cadence_archive RUN_DIR` reconciles earlier comparable
+archives. After all 680 trajectories finish, run
+`python -m scripts.top_cadence_report RUN_DIR` to verify each native frame and
+publish the exact comparison and a readable report. The ranking uses net
+realized profit from closed positions divided by months and peak simultaneous
+spent on the same path.
+
+The 5,212-pair study builds the wide-universe native source retained with
+the experiment. Its `native/` directory is a complete CMake source tree.
+`study.json` records the SHA-256 of every build input and of the executable.
+`build-provenance.json` links the changed sources to the prior release study.
+
+### First BUY confirmation and the top-10 comparison
+
+The optional integer `first_buy_confirm_reviews` in `portfolio_selection_v1`
+accepts 1 (the default) or 2. With 2, an empty position can open its first BUY
+after the same exchange and pair appears in two consecutive scheduled reviews.
+Leaving the ranking, moving to another venue, or a missing review resets
+confirmation. A confirmed pair can start a new cycle after its TP while the
+selection persists. Existing positions retain the usual addition and TP rules.
+The engine checkpoints the confirmation state with the per-pair allocation.
+
+`scripts/run_top10_refinement.py` freezes the top-10 control and five variants
+with one changed setting each. They use the original 30-minute feature files,
+hourly reviews, both intraminute orders and the same 12- and 24-month windows.
+The `prepare RUN_DIR` action binds the wide build and the published inputs.
+`run RUN_DIR` reconciles the control against its four archived paths before
+publishing the six-way comparison. After an interruption, rerunning this action
+reuses verified groups and restores a compatible checkpoint. The financial
+results and per-path hashes are stored in `comparison.bin`.
+
+### Exchange representation in the top ten
+
+The optional `portfolio_selection_v1.one_per_venue: true` first chooses the
+highest-ranked eligible listing of each asset, preserving its existing owner
+when a position is open. Within the ten places, the first distinct asset for
+each represented exchange receives one place. Remaining places follow the
+global ranking. Every BUY still requires a current selection and an executable
+price. An exchange can have market data without a qualifying listing or trade.
+
+The two-year comparison uses `observed_bars_v1` with nonempty 30-minute bars
+and hourly reviews. The optional `release_closed_pairs_on_venue_tp_v1` permits
+fresh entries on flat pairs during a venue TP exit. The original positions keep
+their pending LIMIT exits. The four combinations share the same 5,212 sources
+and run under both intraminute orders. The research directory holds the frozen
+source, binary, plans, and reference hashes. From the repository, use
+`python -m scripts.run_venue_seats RUN_DIR` for the matched replays and
+`python -m scripts.venue_seats_report RUN_DIR` for exact verification and the
+per-venue monthly tables. Verified replays can be rechecked without trading
+the history again.
+
+### Repricing pending LIMIT exits
+
+The optional `reprice_sell_on_scope_tp_v1` replaces an inherited venue exit
+SELL when a global exit begins and a current price is observed. With
+`hourly_pending_sell_reprice_v1` an outstanding exit SELL can also be revised
+after an hour, at the next observed price. The resting order gets its strict
+crossing check first. A replacement rounds up to the exchange price tick and
+can fill on a later observation. Its review deadline survives a checkpoint.
+The control keeps the original pending limit. Each path counts the initial
+global or venue exit signal once in its UTC month. Further repricings belong
+to that exit.
+
+`python -m scripts.run_tp_exit_repricing RUN_DIR` compares the six selected
+two-year leaders under these three policies and both price orders. The separate
+`python -m scripts.tp_exit_reprice_report RUN_DIR` command checks the bound
+publication and produces RP relative to peak spent, capital-weighted holding
+days and monthly purchases and sales by venue. The diversification denominator
+includes only venue-months with source observations in the study period.
+
+The two-year minute experiment uses the common top ten (A) and exchange seats
+with re-entry on closed pairs (D). Each has exchange TP 4%, 5% and 6%, coin TP
+8%, global TP 2%, grid step 5% and depth 60%. A pending scope exit with
+`pending_sell_reprice_minutes_v1=1` checks its resting LIMIT first, then
+reviews it at the first observed price at least 60 seconds after the previous
+placement or review. An unchanged price and quantity keep the same order.
+Reviews cease when the position sells. Signal-only controls retain the latest
+scope LIMIT until fulfillment or a new scope signal.
+
+`python -m scripts.run_tp_minute prepare RUN_DIR` binds the inputs and four
+archived controls. The `run RUN_DIR` action computes twenty new trajectories.
+`python -m scripts.tp_minute_report RUN_DIR` compares the twenty-four paths.
+For the new trajectories, `record_tp_sell_wait_v1` measures time from the
+first scope exit signal through execution or the end of the study, weighted by
+acquisition cost. A global takeover preserves the original signal time.
+The data retain the cost still waiting at the end and actual periodic replacements.
+The previous controls have no observation of this waiting time.
+
+The follow-up uses the same executable and the same continuous November 2024
+through October 2026 window. It compares a 15-minute exit SELL review on the
+global top-10 leader with venue TP 6% and the venue-seat leader with venue TP
+4%. Two further variants of the latter change one setting each, to venue TP
+3% or top-12. Both keep signal-only SELL repricing. The hourly asset ranking
+is independent of the SELL review interval.
+
+`python -m scripts.run_tp_leaders run RUN_DIR` runs eight trajectories under
+the shared job lock. The frozen study references eight controls by checksum.
+`python -m scripts.tp_leaders_report RUN_DIR --publish-gallery` verifies the
+binary results, writes the matched comparison and appends the eight new cards
+to the results gallery. The comparison gives both execution orders, net closed
+RP per month over the two-year peak spent, holding days per invested USDT,
+and monthly BUY and SELL fills against observed venue coverage.
+
+The per-observation study compares the common top ten and the venue-seat top
+ten and twelve over the same two years. With `reprice_on_each_observation_v1`,
+a fresh price first tests the resting scope SELL for a strict crossing. An
+unfilled order moves only when the new price changes its admissible LIMIT.
+This policy requires scope repricing and is exclusive with a timed review.
+For each venue-seat model, one variant uses a 50% grid depth and another applies
+`holding_tp_cap_v1={"days":30,"tp_half":8}`. The latter lowers the individual
+TP from 8% to 4% on the first observed price after the position reaches 30
+days. Additional buys preserve the position age. The new SELL first becomes
+eligible on the following observation.
+
+`record_exit_episodes_v1` records the positions held at each venue or global
+signal. Its last-fill time follows those positions through a global takeover.
+Reopened positions belong to a subsequent exit. The results distinguish
+completed exits from positions still held at the end, with their remaining cost.
+Elapsed time uses calendar minutes because O/H/L/C sequences model intraminute
+ordering.
+
+`python -m scripts.run_tp_fast run RUN_DIR` uses the validated binary and
+frozen parent inputs under the shared worker lock. It runs both price orders for
+seven variants and three controls. `python -m scripts.tp_fast_report RUN_DIR
+--publish-gallery` compares the controls field by field with their original
+financial frames and publishes the checked monthly trades, exit statistics and
+cards. The study retains the exact source snapshot used to build the executable
+under `RUN_DIR/native` and its validation evidence under `RUN_DIR/validation.json`.
+
+For this paired comparison the report also applies the Bayesian bootstrap to
+eight consecutive three-month blocks, with four six-month blocks as a sensitivity
+check. The random block weights are shared across configurations and price orders.
+Each path uses its observed two-year peak spent. The posterior describes
+sensitivity to the relative frequency of the observed periods. The report
+retains the exact realized RP, trades and coverage alongside the model estimates.
+
+`review_pending_sell_once_after_day_v1` adds one review for each pending
+venue or global TP SELL. The first actual quote at or after the 24-hour
+deadline tests the resting LIMIT first. If it still rests, the engine checks
+the admissible price once. An unchanged price also consumes the review.
+A global takeover starts a new deadline. The checkpoint stores the deadline
+and the last observed quote time, including across gaps and restarts.
+
+`python -m scripts.run_tp_day_review RUN_DIR` compares this policy with
+signal-only sales on the common top ten and the top ten and twelve with venue
+seats. Two further signal-only cases change BUY depth from 60% to 50%. The
+matched report (`python -m scripts.tp_day_review_report RUN_DIR --publish-gallery`)
+checks all six control trajectories against their archived frames. Its share
+of capital-time after TP divides the cost-weighted wait for pending and filled
+exit orders by total cost-weighted inventory time over the identical window.
+
+## Two-year sequential protected-seat experiment
+
+The adaptive runner uses the verified November 2024 through October 2026 LIMIT
+inputs for 5,212 pairs. A grid step of 5%, global TP of 2%, hourly review, fixed
+weights, protected ranking and one reserved seat per eligible venue apply
+throughout. The four search axes are top size (10, 11, 12), BUY depth (50, 55,
+60%), individual TP (6, 7, 8%) and venue TP (3, 4, 5%). The two intraminute
+orders have separate continuous positions and share the same observed history.
+
+Run `python -m scripts.run_tp_adaptive STUDY_DIR` using the approved executable
+and validation receipt in that directory. A verified round is reusable on an
+explicit restart. Six archived configurations establish financial parity.
+Sixteen new configurations run in eight batches of two. Each choice and input
+digest is frozen before that batch starts. The selector reads only the first
+12 months of each preceding batch from checksummed training binaries.
+
+The partially pooled Gaussian process has a shared Matérn-5/2 surface and
+order-specific deviations. It estimates calendar uncertainty with common
+quarter-block weights. The acquisition selects a pair by expected additional
+dominated volume in worst-order RP, holding time and concentration. Feasibility
+uses actual venue-month coverage. Candidate feasibility estimates influence
+experimentation. A final qualifying configuration must have actual fills in
+every covered venue-month in both orders. Degenerate acquisition scores use
+a deterministic space-filling choice. [Batch hypervolume improvement](https://arxiv.org/abs/2006.05078)
+
+The optional `record_monthly_holding_v1` observer records exact purchase
+principal, the time integral of open purchase cost and ending cost per venue.
+Each window includes its opening inventory in the denominator of average
+holding. Portfolio concentration is the largest venue share of occupied
+capital-time. RP includes all closures after both fees. Its monthly rate is
+total RP divided by the number of months and the window's peak simultaneous
+spent. A zero denominator has no defined rate.
+
+Four expanding walk-forward fits freeze their predictions and rankings before
+scoring the following quarter. The first training choice is also tracked
+unchanged for the entire second year. The full-window recommendation selects
+one constant configuration. All dates have appeared in prior research.
+Eight adjacent quarters give 70 symmetric CSCV splits. The separate DSR
+diagnostic uses monthly realized RP, skew, kurtosis and both raw and
+correlation-adjusted trial counts. The paired calendar bootstrap also reports
+sensitivity to three- and six-month blocks at the observed peak.
+[CSCV and PBO](https://www.davidhbailey.com/dhbpapers/backtest-prob.pdf) ·
+[Deflated Sharpe Ratio](https://www.davidhbailey.com/dhbpapers/deflated-sharpe.pdf)
+
+The study directory holds the frozen protocol, round decisions, verified
+engine receipts, the exact binary comparison, per-venue trade report and
+gallery receipt. Preserved original fields and trade hashes must match all
+twelve historical control trajectories before publishing the comparison.
+
+### Venue and global TP SELL policy study, December 8, 2026
+
+The continuous November 2024–October 2026 experiment uses the 5,212-market
+research build. It compares three matched policies on 25 bases under both minute
+price orders. At a scope TP, `keep` retains the accepted full-position SELL and
+cancels BUY. `signal` prices the SELL at the fresh scope signal. `once60` also
+checks the resting order on the first observation at least 60 minutes after the
+signal. The old order has execution priority. A global takeover starts a new
+deadline. Prices follow venue ticks and new orders require a later strict crossing.
+
+The approved build, parent source hashes, two-file native patch, immutable plans,
+Python sources and validation receipts are in
+`/opt/grid-runs/tp-sell-policy-24m-20261208-r2/`. The original preflight
+diagnostics remain in the sibling directory without the `-r2` suffix. The
+wide-universe fixture exercises 257 markets under all three policies. Production
+runs replay all 5,212. `progress.json` counts verified trajectories and lists
+active groups. Each active group's `runs/<group>/progress.json` reports record
+progress. On completion the worker verifies eight archival control paths, writes
+`comparison.bin`, `RESULTS.md` and `EXCHANGE_TRADES.md`, then publishes the
+verified Streamlit cards. Explicit continuation uses the same frozen
+`scripts.run_tp_sell_study` entry point and study directory.
+
+### Two-year grid spacing, BUY age and aggregate TP study
+
+`python -m scripts.run_tp_buy_age run STUDY_DIRECTORY` replays both minute
+price orders for the protected top-10 and top-12 controls. The fixed design
+compares 4%, 5% and 6% grid spacing, then a 30- or 60-day limit on additions
+to an open position. At the limit the study either cancels a resting BUY or
+keeps that single order while it remains eligible. The timer starts at the
+first fill and resets on full closure. Exits still require a TP and LIMIT fill.
+The two TP matrices cross venue thresholds of 2–6% with global thresholds
+of 1–6%, in whole percentage points. The original 4% venue and 2% global
+setting runs once per control and price order.
+
+The first twelve calendar months determine up to two combined settings per
+control. The worker verifies the four original trajectories before continuing.
+Each group checkpoints independently. Starting the same frozen command again
+reuses verified groups and compatible checkpoints. The final comparison
+includes exact closed RP, the simultaneous spent peak, capital-weighted
+holding time, quarterly validation and BUY/SELL counts per covered venue-month.
+`progress.json` tracks verified trajectories. `RESULTS.md` and
+`EXCHANGE_TRADES.md` accompany the checked binary results.
+
+### Two-year follow-up on the two covered leaders
+
+`python -m scripts.run_tp_buy_age run STUDY_DIRECTORY --leaders` uses the
+published top-10 control (5% grid, 8% coin TP, 60 days) and the top-12 control
+(4% grid, 6% coin TP, 30 days). Both use venue TP 4%, global TP 2%, BUY depth
+50% and a reserved selection place for each eligible venue. The same 5,212
+markets enter each replay from November 2024 through October 2026 UTC.
+
+The 18 mandatory settings change one parameter per comparison. Age limits
+are 14, 21, 30, 45 and 60 days. Each coin TP also varies by one percentage point
+in either direction. The optional `max_additions_v1` cap allows two or three
+filled additions after the first BUY. It counts fills per open pair and
+resets on full sale. The ranking and sizing of the reference ladder are common
+to all arms. The existing TP SELL continues working after additions stop.
+
+Only the first 12 months can select one two-factor combination per family.
+Both price orders share the training calendar. The final comparison checks
+the original four control trajectories, full-window net RP and peak spent,
+cost-weighted holding through the end of coverage, and monthly venue BUY/SELL
+counts. It reports quarterly walk-forward outcomes, paired block uncertainty
+and selection bias across financially distinct archived paths. These are
+retrospective observations on an already studied period.
+
+### Hourly rank exit, November 2024–October 2026
+
+The offline experiment combines two published controls, three individual TP
+levels after a holding leaves the hourly top, and three treatments of its one
+resting BUY. The reduced TP persists through re-entry until the position closes.
+The old SELL sees the first actual quote. A replacement can fill on a later
+strict crossing only. The next BUY can survive for 60 minutes after displacement
+with a valid score, or also after loss of the score in the third treatment.
+The deadline, addition-age cutoff, and a scope TP can each cancel it earlier.
+The ordinary top, exchange price increments, and LIMIT settlement still apply.
+
+Run `python -m scripts.run_rank_exit run STUDY_DIRECTORY` with the study-bound
+engine and its build receipt. An interrupted run can be explicitly restarted
+with the same frozen sources. Four original control paths must reproduce their
+published financial frames and hashes. The first twelve months order the eight
+interactions. All 18 settings run with both price orders. The comparison reports
+net closed RP divided by 24 and peak spent, event-weighted holding through the
+last day, and monthly trades within observed exchange coverage. The archive,
+walk-forward folds, selection diagnostics, and results are bound to a frozen
+gallery edition. The study publishes cards only after the independent checks.
+
+### Hourly top size, BUY spacing and depth over two years
+
+`python -m scripts.run_turnover_days run STUDY_DIRECTORY` uses the two published
+rank-exit controls on 5,212 markets. Each family tests 10, 11 and 12 places and
+4% and 5% BUY spacing. Six initial settings supply the first twelve months to
+the paired hierarchical GP. Three further batches complete the registered grid.
+The first-year leaders on net realized return and capital-weighted holding are
+also tested at 40% and 45% depth. Both intraminute price orders start with empty
+positions and continue through October 2026.
+
+The optional `record_trade_days_v1` observer saves a BUY and SELL day mask per
+UTC month and venue, including in checkpoints. The common availability calendar
+counts raw observations per UTC day and reconciles to each archived venue-month.
+A trading day is the union of the two fill masks. A venue contributes to a
+window's minimum activity share when it has an observed day in that window.
+Monthly coverage, realized RP, peak simultaneous spent and event-based holding
+are checked separately. The turnover report also reconciles the closing margin
+times monthly turnover to the exact RP rate. The archived studies retain their
+original measurement resolution. `RESULTS.md`, `EXCHANGE_TRADES.md` and the
+binary comparison are bound to the publication receipt.
+
+`python -m scripts.run_tp_buy_grace run STUDY_DIRECTORY` compares coin TP 5%
+and 6% in the two-year top-12 study at 40% grid depth. For each TP, an accepted
+additional BUY is either cancelled on eviction from the ranking or retained for
+up to one hour on a confirmed rank loss. The verified TP 5% grace control is
+linked from the preceding study. Both intraminute orders use the same 5,212
+pairs. The first year determines the order of the remaining trials. The report
+includes all four settings, their interaction, four walk-forward quarters,
+three- and six-month Bayesian block intervals, and archive-wide PBO/DSR.
+Holding includes open inventory through the end of October 2026. Venue
+activity uses UTC days and months with actual source observations.
+The Streamlit route `?comparison=STUDY_DIRECTORY_NAME` opens the comparison
+and links each of its eight rows to the corresponding verified result card.
+
+The continuous two-year risk factorial takes all 5,212 admitted markets on seven
+venues. Its immutable design crosses 512 grid and entry settings with eight
+risk settings. Each trajectory starts empty on 2024-11-01 UTC and ends at the
+exclusive boundary 2026-11-01. Native rank reviews use 60 or 120 minutes.
+A confirmed displacement gives an accepted addition at most 60 minutes from
+departure, including when the next review is later. A missing score cancels
+the addition. The dedicated two-hour study is enabled by `rank_review_120m_v1`.
+
+After the local regression suite and archive accounting check,
+`python -m scripts.run_risk_factorial --seal DIRECTORY` binds the native build,
+patch, evidence and a frozen controller. Run the same module with `DIRECTORY`
+from `DIRECTORY/controller-source` to start or continue. The exclusive
+research lock and native checkpoint identities apply to both price orders.
+`progress.json` lists the two live progress files and calculates a throughput
+estimate after four uninterrupted paired packets. A completed wave adds 256
+settings and 512 checked cards to the Streamlit gallery.
+
+Each decision uses completed first-year reference paths. Exact monthly RP and
+observed-day masks are held in packet binaries. The final comparison includes
+the archive-wide PBO/DSR, four advancing quarterly tests and paired three- and
+six-month block estimates. Its metric is 100 times net realized closure profit
+divided by 24 and by the highest simultaneous spent during both years. Target
+eligibility requires the objective in both price orders and fills in every
+observed venue-month. Among target hits the first tie-breaker is the exposure
+time of invested funds, including open inventory through the window end.
+
+The active selection takes the first two registered waves, with 64 base settings
+and eight risk settings per base. All 512 settings run in both price orders.
+Seal it with `python -m scripts.run_risk_factorial --seal-selected DIRECTORY`,
+then run `--selected DIRECTORY` from `DIRECTORY/selected-512/controller-source`.
+Use `RuntimeMaxSec=infinity` and `TimeoutStopSec=infinity` for its service.
+The controller reuses verified packets and compatible native checkpoints. It
+admits both waves regardless of the estimated duration. The time estimate in
+`progress.json` is for display. Publication in `selected-512/` requires all
+32 paired packets and the final input audit. The superseded 20-hour policy
+and its frozen controller remain under `budget-20h/` for historical reference.
+
+The offline rank-confirmation study uses two fixed 24-month bases. The optional
+`rank_exit_v1.trigger` accepts `any_departure`, `confirmed_at_departure` and
+`first_confirmed_outside`. A valid score outside the selected top can lower the
+individual TP by the configured number of percentage points. In the last mode
+a departure on missing features waits for a later valid outside score. Returning
+to the top clears that wait. Existing SELL orders see each fresh quote before
+any replacement, which requires a later strict crossing. The binary rank event
+stream records departure reason, confirmation, replacement limit, takeover and fill.
+A checkpoint includes the wait, position identity and committed stream prefix.
+
+`python -m scripts.run_rank_confirm` freezes two exact control references and a
+16-configuration first stage. Only its November 2024–October 2025 projection
+enters the paired hierarchical GP. Its sealed choice supplies three combinations
+per base for the second stage. The report gives both bar orders, principal-weighted
+holding, executed trades and SELL days relative to each venue's observed calendar.
+
+The independent-portfolio comparison replays the top-18 and top-16 controls
+from that study. Each book keeps its own exchange and global exits. The optional
+`position_tp_v1` lowers the individual take-profit by one percentage point
+at all times, after a second filled BUY, after fourteen days from the first
+fill, or on either or both conditions. A lower target already set on leaving
+the ranking still applies. The standing SELL sees the next fresh price before
+any replacement. Prices use the market's tick and fills require a subsequent
+strict crossing.
+
+Use `python -m scripts.run_portfolio_tp DIRECTORY --seal` with the build and
+local validation receipts, then run the same module in the frozen controller
+directory with `DIRECTORY --study-sha256 SHA256`. It checks all source and
+rule hashes and compares the two ordinary books against their published
+monthly finances, fills and trade fingerprints. Only the first twelve months
+of the initial wave determine the testing order of the four combined rules.
+
+The two ordinary books also record `record_portfolio_phases_v1`. Their binary
+execution frames give the simultaneous cost of open inventory after all
+markets have processed one OHLC observation. The final report reconstructs
+one top-18 book plus one or two top-16 books. For each ratio it gives the
+first global spent peak, net closure RP divided by 24 and that peak, and
+overlapping fills at identical market, time, price and side. It checks cost
+integrals, monthly peaks, venue fill counts and days against each book before
+publishing the comparison. Actual order-book depth is unknown.
+
+### Seven-exchange funding for two independent strategy books
+
+The two-year study under `scripts.run_portfolio_funding` replays each required
+book once per price order and checks its monthly ledger and trade fingerprints
+against the original publication. The exact portfolio comparison adds costs
+at each simultaneous execution and measures both the global maximum and the
+sum of the seven exchange maxima. Monthly realized return is net closure RP
+divided by 24 and the applicable funding requirement. The trading calendar uses
+observed exchange days, including partial months. The elapsed holding period
+weights each purchase by its cost and includes inventory still open at the end.
+
+Use `python -m scripts.run_portfolio_funding --prepare ROOT` to reproduce the
+capture manifest and input audit. Run the capture from its frozen directory.
+Build the optional `grid_joint_peaks` CMake target to obtain `joint-peaks.so`.
+`scripts.run_portfolio_funding_study seal ROOT` binds the tested executables,
+control tapes, policy roster and coordinator. Launch `run ROOT` from the sealed
+coordinator directory. It consumes verified capture packets as they arrive.
+The 40 partner variants use the same primary book, five first-entry policies
+and two review offsets. A primary fill becomes visible at the next observation.
+Only the first twelve months inform the sequence of experiments. Study status
+is in `analysis-progress.json`. The final `publication.json` links exact binary
+results, the exchange calendar, chronological validation and the independent
+source audit. Continuing either coordinator reuses its verified packets.
+
+### Two-year RP and trading-regularity leaders
+
+`python -m scripts.run_cross_leaders prepare ROOT --validation CHECKS.json`
+binds the validated coordinator, engine, rule and source evidence. Run
+`python -m scripts.run_cross_leaders run ROOT --study-sha256 SHA256` from
+`ROOT/controller-source`. Use the same frozen directory and digest to resume a
+stopped calculation. Published packets are verified and reused. A service can
+run the coordinator independently of the IDE and SSH connection.
+
+The archive stage compares 8,319 two-book portfolios using synchronized fills.
+The new stage plans fourteen ten-setting packets in both price orders. After two
+packets, `time-forecast.json` records the measured durations and the number of
+remaining packets. The twelve-hour estimate controls the size of the queue.
+Each started packet runs to completion.
+
+`run-progress.json` identifies the active stage and its engine progress files.
+`archive-publication.json` indexes the completed historical comparisons.
+The final `publication.json` links the binary results, monthly executions,
+selection-bias and walk-forward checks, and `RESULTS.md`. Both leaders require
+trading in every observed exchange-month. The practical ranking also requires
+holding at most seven days per unit of invested principal and executed sales
+on at least 30% of each exchange's observed days in each price order.
+
+### Matched daily stability and execution audit
+
+Use `python -m scripts.stability_archive DIRECTORY` for the retained daily
+catalogue and `python -m scripts.run_stability DIRECTORY --binary EXECUTABLE`
+for the separate offline experiment. Use a fresh directory for each. To resume
+an interrupted experiment add `--resume` with the original inputs and executable.
+The parent plans pin all 5,212 market rules and sources. Each 12- and 24-month
+window starts empty and is run in OHLC and OLHC order.
+
+The 20 settings cross three single books and two independent portfolios
+(B+C, B+2C) with global or venue-reserved rankings and ordinary or delayed
+additions. In the delayed arm a filled BUY defers the next addition until a
+fresh observation in a later minute. The new order cannot fill on placement.
+A sale ends that position and allows a new cycle. Neither arm changes SELL
+eligibility. The original arm can fill several successive levels on one quote.
+Both arms assume full execution at the limit even for a restored BUY above
+the current mark. Minute candles cannot establish fill quantity or priority.
+
+Use `status.json` for progress. `verified/` appears only after checking the
+native receipts, control results, transaction costs, trade prices, TP signals,
+daily balances and concurrent peaks. `STABILITY.md` and `stability.bin` include
+execution checks and exchange activity. The nine daily ranges include
+intermediate marks before order acknowledgements. A jump in quote units can
+therefore produce a large valuation before an existing LIMIT fills. Drawdown
+uses the ordered end of each price phase. Closed RP uses actual simulated
+proceeds after both fees. A matching ledger cannot establish token continuity.
+
+`VALIDATION.md` and `validation.bin` compare the worst monthly RP rate across
+the four scenarios, coverage, drawdown, balance ranges, holding, sales days and
+sensitivity to the best day. The denominator uses the observed portfolio peak.
+Activity uses only exchange-months with data. Seven days and 30% are preferences
+in this experiment. The overlapping annual window and prior selection of the
+books limit the retrospective inference. Suggestions do not launch another run.
+
+Use `--strict-grid` to compare waiting for a rebound with skipping missed
+grid levels. Both wait until a later minute after a purchase. A new grid
+order must be below the observed price when posted and must cross on a later
+observation. Skipping stops at the configured floor. The separate
+`--neighbors` experiment holds this skip policy fixed. A varies the number
+of ranked assets from 16 to 14 or 18. B and C keep their respective rankings
+and allow up to two or three additions after the initial fill, per position.
+The two portfolio weights use the same component executions. Each experiment
+has its own manifest, controls and 20 settings across four scenarios.
+
+After publication, run `python -m scripts.stability_tp DIRECTORY OUTPUT.bin`
+with a separate output path. The compressed MessagePack artifact binds to
+the verified receipt. It distinguishes decisions with no inventory, actual
+SELL fills, incomplete exits and fully executed exits. The last SELL sets
+the completion month. A global takeover can leave an earlier venue exit
+partially filled. Each SELL belongs to its actual scope exactly once.
+Copies multiply principal, fills and realized profit while sharing the
+same decisions. Monthly RP reconciles to the original after-fee totals.
+Frequency is descriptive. Execution at a TP can realize losses on remaining
+positions after earlier profitable trades helped trigger that TP.
+
+The research-only `--tp-freshness` comparison fixes skip and the original
+rankings for all 20 matched settings. Its control requires current quotes
+for every open position in the triggering scope. The `stale_zero_tp_v1`
+arm gives unquoted inventory zero hypothetical sale proceeds for that
+decision only. Both arms retain spent, cost basis, fees and open balances.
+At a scope TP the stale arm cancels any working order for an unquoted
+position and carries its inventory unreserved until its first fresh price.
+Only then can it price a new LIMIT SELL. Its next strict upward crossing
+can fill it. The single review is timed from placement. Without another
+quote, the exit remains unfinished. No exchange order is sent.
+
+Use `--tp-scopes` to isolate the two quote decisions. Each of four packets
+runs eight independent books on the same observations. The two bases B and
+C both reserve venue seats. In each pair of books the per-configuration
+`tp_freshness_v1` is `fresh`, `venue`, `portfolio`, or `zero`. These mean
+zero assumed proceeds for missing quotes in neither scope, in venues only,
+in the whole portfolio only, or in both. The same-symbol delayed LIMIT rule
+is unchanged. Do not combine the per-book field with the legacy experiment
+flag. Each B/C pair produces B+C and B+2C from synchronized balances and
+fills, giving 16 settings and 64 trajectories including the components.
+Compare a single switch with both values of the other switch. Never count
+a second portfolio weight as independent evidence.
+
+The offline `--tp-cycles` study holds the R5 portfolio quote policy fixed.
+Four window/order packets each have eight workers and twelve B/C books.
+At venue/global TP levels 3/2, 2/2 and 3/3 percent, compare waiting for all
+original global SELLs with `global_minimum_restart_v1`. Include B+2C using
+the same fills and simultaneous peak. This gives eighteen matched settings
+and 72 trajectories. The embedded volume and price decisions are unchanged.
+
+Only at the existing one-hour global SELL review can an order be separated.
+The old order sees the fresh price first. The reviewed LIMIT must exceed
+the tick-rounded quote specifically due to minimum notional. A delayed quote
+starts the hour at first placement. A tick tie, an ordinary pending SELL or
+no new quote cannot separate a position. The original position retains its
+order, ownership, fees and full balance exposure. Its pair remains blocked
+until actual execution. Other eligible pairs may already buy in both arms.
+Once every other original global SELL has settled, new TP cycles can start
+in the affected scope. Separated balances and their eventual net closure
+are excluded from new TP decisions only. No historical prices are changed.
+
+Audit TP completions from the original episodes. A new cycle or the engine's
+cycle reset counter cannot establish that a SELL executed. The last actual
+fill owns the completion date. Old SELL counts and RP are subsets of global
+totals. Check the 3/2 wait arm against R5 portfolio for every price order and
+window with the native configuration IDs normalized for trade hashing.
+
+The next offline comparison uses `--tp-additions` with venue and global
+TP at 2% and the R6 minimum-notional restart. B is paired with the original
+C at 1:1 and 1:2. Compare four B policies: control, young5, day1 and both.
+With `young_five_buys_v1` count the first BUY in the five allowed fills
+when the position opens strictly before the source's first record plus
+30 days. The age at entry applies until the actual SELL. With day1, the
+existing addition deadline cancels resting BUYs at entry plus 24 hours,
+including during gaps. Do not sell inventory, change minimum lots, or
+filter a market in response to either rule.
+
+Each window and price order uses four B books and one C. In the explicit
+`shared_joint_right_v1` mode all reducers read the same immutable C marks,
+each writing only its own B output. Keep the original disjoint-pair rule
+for previous runs. Reconcile the five individual books and eight joint
+results per packet. Check the four paths of B, C and B+2C against R6's
+venue2-restart controls. Report actual completions separately from signals.
+
+### Matched B ranking widths
+
+The offline `scripts.run_stability --tp-width` study freezes the R7 baseline
+and varies only the number of assets admitted to B's ranking. It evaluates
+10, 12, 14, 16, 18 and 20 places with a venue reserve. C retains 14 places.
+The same seven books produce 19 distinct settings per window and price order.
+Each B is measured separately and jointly with one or two copies of C using
+the simultaneous spent peak. The shared C book is also measured separately.
+The 18-place control and C are directly comparable with R7. The two windows
+overlap and portfolio copies share market observations. The GP uses untested
+intermediate widths for proposals and excludes duplicate proposals per family.
+
+### Pre-funded orders after the width comparison
+
+The research-only flag `--tp-ladder K` compares B at its original 18 places
+and a different observed size K from the width study. Each size runs with
+one, two or three resting lower BUY limits. An omitted `resting_grid_buys_v1`
+is the exact single-order control. C is unchanged and shared, giving 19
+settings over both windows and intraminute orders. Selection does not use
+profit concentration. Test the baseline and the alternative K on identical
+rules and histories. Windows overlap and all comparisons remain retrospective.
+
+Only previously accepted, distinct prices strictly below their own posting
+quotes can fill. An existing lower limit may fill at the same observation as
+a nearer limit. New orders must wait until a later minute after a BUY, and
+unexecuted orders retain their original timestamps. The aggregate SELL is
+updated after each execution. The original seed convention, expiry of
+additions, rank permissions, TP ownership and market rules remain in force.
+The price jump model assumes complete fills at the posted prices.
+
+For the multi-order arm the phase evidence appends the total resting BUY
+principal and number of open grid levels before a grid execution. The Python
+audit checks the intervening quotes and derives the reserve from the exact
+minimum sizes and rounded distinct prices. The engine also checks the grid
+funding including purchase fees. Unfilled orders consume quote_used and
+enter the reserve comparison. The primary denominator stays the simultaneous
+peak of actual open BUY cost, excluding unfilled orders. Both commissions
+are included in realized profit. This is an offline comparison only.
+
+### R10 standalone daily comparison
+
+Run `python -m scripts.stability_leaders OUTPUT --binary ENGINE --observed PROOF`
+against the retained spot research archive. OUTPUT is a new sibling of the R2
+through R9 studies. PROOF is the verified receipt for the observed 15-minute
+feature cache. Use the offline research Python environment with NumPy and
+MessagePack. The R10 inputs, feature builder and independent source checks
+are retained in `/opt/grid-runs/grid-stability-20261216/features-r10`. Reuse
+the complete cache and its original hashes. The observed builder in the
+retained study has the wide input bounds required for the 5,212 traded
+markets and their topology references. The extra references cannot trade.
+Prepare the historical execution explanations once with
+`python -m scripts.stability_drivers ROOT/stability-r10 --archive-only --archive ROOT/archive --out ROOT/drivers-r10`
+using the same source revision as the final analysis.
+
+The `single_daily_v1` opt-in requires audited phase records and a separate
+daily LIMIT book per configuration. It rejects joint books. Preserve the
+strict skip rule and funded resting BUY across recovery. An omitted BUY age
+on the 15-minute arms means no expiry. S07/S08 use complete intervals and
+S09/S10 use closed nonempty intervals. The second member of each pair has
+venue seats. All four retain the accepted venue SELL price at global
+takeover and have no hourly repricing. The global exit owns subsequent
+sales. S14/S15 keep the earlier minimum-notional restart controls.
+
+The runner schedules 12 packets, with up to 32 calculation workers and a
+90 GiB shared replay RSS budget. Use the identical command with `--resume`
+after interruption. Reuse a completed packet only with matching inputs and
+checksums. Keep incompatible attempts separate. The R2 anchor must match
+on every day, on all four paths. Only the atomic verified directory holds
+the published results. The manifest binds the reports and binary data.
+Each analysis file ending in .bin in that directory holds zlib-3 compressed
+MessagePack. Engine streams use their existing framed binary format.
+
+Read REPORT.md for the two windows, ARCHIVE.md for historical comparisons,
+DRIVERS.md for exits and changes in balances, and MODEL.md for selection
+diagnostics. Keep the exact four-case return gate separate from statistical
+estimates. The holdout periods overlap the original historical selection.
+Trading rules, full execution at crossed limits and price ordering are
+research assumptions. No private trading or operational behavior changes.
+
+### After R10 · minute review of outstanding LIMIT exits
+
+For subsequent standalone spot experiments use these four plan fields together.
+
+```json
+{
+  "reprice_sell_on_scope_tp_v1": true,
+  "reprice_sell_on_new_minute_v1": true,
+  "release_closed_pairs_on_venue_tp_v1": true,
+  "release_closed_pairs_on_global_tp_v1": true
+}
+```
+
+Omit other repricing schedules. Each new UTC minute with a quote first
+tests the resting order. If necessary, replace the remaining scope SELL
+at the opening observation, only when its tick-rounded admissible price
+changes. A replacement requires a later strict crossing. A missing minute
+cannot trigger a sale or a review. The minimum order amount can keep a
+LIMIT above the market. Empty and sold pairs may resume BUY subject to
+the ranking while unsold inventory remains reserved. Individual TP rules
+are unchanged. Keep R10 and earlier historical controls on their recorded
+policies. The minute setting can be tested with
+`tests/research/test_minute_exit_sell.py`.
+
+### R11 standalone spot series
+
+Use `python -m scripts.stability_minute OUTPUT --binary ENGINE --observed PROOF`
+beside the verified R10 directory. The experiment binds the R10 receipt, the
+15-minute feature caches, 5,212 source instruments, the minute-review build
+and four independent replay scenarios per strategy. Use `--resume` with the
+same inputs to reuse finished packets and compatible checkpoints.
+
+M01–M10 release eligible pairs after either aggregate signal. M11–M14
+replicate M03–M06 with venue BUY blocked until the venue exit finishes or
+a global signal takes ownership. All 14 check the old SELL before changing
+its price on a fresh minute. The independent verifier follows each position
+from the first signal across takeovers until sale or the observation cutoff.
+Report waiting time on sold positions and all positions separately. Count each
+BUY or SELL in its observed exchange calendar and each TP by its actual scope.
+
+Use `python -m scripts.publish_stability_gallery OUTPUT --publish` only on
+a completed, verified panel. The staged extension verifies daily scopes and
+membership before switching the local viewer. Keep old receipts and editions.
+
+### Result cards
+
+Drawdown is the largest decrease of equity from a prior high, divided
+by peak simultaneous spent in percentage mode. Holding duration is the
+integral of open purchase cost divided by total purchases, including
+outstanding lots up to the end of observation. Use each scope's own clock.
+The original minute accumulator has an error bound of three seconds on
+the weighted duration under the four-phase model. Mark these estimates
+with ≈. Leave missing observations and zero purchase denominators empty.
+
+### R12 · New TP cycles while a previous LIMIT is still resting
+
+For the next offline spot comparison, keep the four R11 minute/release
+settings above, record TP episodes and waits, and set
+`independent_minute_tp_cycles_v1` to true on each strategy. The ten N
+strategies match M01–M10. The four controls that stop an entire venue
+are excluded. For a verified R11 sibling directory, run
+`python -m scripts.stability_independent OUTPUT --binary ENGINE --parent R11_RECEIPT_SHA256`.
+Use the SHA-256 of R11's verified/verified.json. Resume only with the same
+build and parent using `--resume`. The existing gallery publisher accepts
+the verified output.
+
+A signal cancels BUY orders in scope and places one admissible aggregate
+LIMIT SELL per affected pair. Fresh minutes check the resting SELL first.
+Reprice only if its allowed price changes. No sale on a stale observation,
+on equality or by the same point that placed the order. Missing prices,
+minimum cost and lack of a strict crossing can all delay a realisation.
+A fresh cycle may trade other ranked pairs immediately. The outstanding
+pair keeps its BUY block, one sale reservation, original basis and holding
+clock until a fill. Its basis remains in the portfolio peak spent calculation.
+Only the TP target for the new cycle excludes that previous position and
+its subsequent closing result.
+
+Venue-exit positions remain in the current global calculation until sold or
+taken over. A takeover retains the original wait clock and credits the
+actual fill only to the global exit. A later signal of the same scope
+cannot reclaim an earlier pending order. Count signals, exits completed by
+actual fills, and positions still waiting separately. A reset is not a fill.
+Check statements against the per-pair price path, day balances, TP owner
+ledger, and counts by venue and month. These are minute-bar research
+assumptions. Order queue, depth, latency and partial fills are unobserved.
+
+### R13 · Protected fixed-lot leaders
+
+Run `python -m scripts.stability_top_leaders OUTPUT --binary ENGINE --parent R12_RECEIPT_SHA256`
+alongside the verified R12 archive, using the same executable. The original
+annual leaders share a 5% step, 8% coin TP, 5% venue TP, 2% global TP and
+60% floor depth. Cross 20/40 ranked assets, 15/60-minute reviews of 15-minute
+bars, complete/observed windows, and optional venue seats. Reuse the four
+matched N03–N06 controls. Only 12 new standalone variants require replay.
+Keep the strict R12 BUY and independent LIMIT exit policy throughout.

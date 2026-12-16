@@ -402,6 +402,35 @@ No real client construction, account access or sender is enabled by this path.
 
 ## Invariants for subsequent approved iterations
 
+On 2026-12-16 the owner approved a separate offline futures experiment over
+the existing Grid asset roster. Use linear perpetuals, independent long/short
+runs, 100 units of each contract's settlement collateral, and 1x/2x/3x/5x.
+The basic and full Grid profiles use reduce-only LIMIT take-profit. Simulate
+venue liquidation from mark price. The additional protective trigger is deferred.
+Use bounded public market-data requests and separate immutable research artifacts.
+Keep spot admission and trading limits in force. The futures study does not
+authorize private account access, exchange orders, transfers or deployment.
+See `docs/I8-GRID-FUTURES-RESEARCH.md` for source admission and execution evidence.
+
+The owner subsequently set the futures research objective to arithmetic mean
+monthly NAV returns of 10% over 24 complete months. The separately built
+futures research executable uses integer strategy percentages. An age rule may
+lower take-profit only for a positive net voluntary exit after fees and funding.
+Compare venue activity using at least one closed cycle per fully covered month,
+then prefer shorter holding and evaluate PnL. Exclude venue profit concentration
+from selection and label markets with no admissible data as untested.
+
+The owner approved the next seven-venue futures study with public historical
+data, a minimum of 12 continuous common UTC months and a six-month training /
+six-month walk-forward split. Use 12 training and 24 held-out months when the
+longer panel is available. Each venue receives equal isolated starting NAV.
+Unused collateral stays in its own sleeve. Compare day-3 and day-7 TP ageing,
+fixed TP controls, and an optional day-7 stop on additions. Test the separate
+Gate BTC August–September actual-funding sensitivity with a five-second slot
+tolerance and unchanged timestamps/rates. It cannot satisfy the strict panel
+gate. Admission, verified artifacts and the local runner are recorded in
+`docs/I8-GRID-FUTURES-RESEARCH.md`.
+
 `docs/I8-ACCOUNT-HISTORY.md` adds the explicit unified `fetch_my_trades` alternative
 to per-order history. Query one bounded symbol page for all known order IDs and
 retain unmatched trades, including missing order attribution. Such observations

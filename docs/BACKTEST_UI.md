@@ -70,22 +70,34 @@ are grouped below the PnL chart.
 The shortlist retains the signed side-by-side summaries and both monthly price
 paths. Opening the matrix defaults to its original O→H→L→C path; explicit scenario
 links keep their selection. The matrix percentage chart also shows cumulative PnL
-relative to the peak spent reached by each month-end. Hour views cover one UTC
-month at a time, and day views cover the selected period. Equity shows the closing
-value and observed range for each interval. Realized profit is a staircase of
-interval closing values. Each card identifies the observation used for each
-balance. The detailed time series show
+relative to the peak spent reached by each month-end. Cards with stored hourly
+data open at one-hour resolution. Choose a UTC month, a day within that month,
+or the full window for histories of up to twelve months. Daily and monthly
+views cover the selected period. The detailed time series show
 equity, RP, spent, quote_total, quote_free, quote_used, base_cost_total,
 base_cost_free and base_cost_used together as nine individual charts. One read
-supplies all nine series for the selected interval. Spent shows the closing cost
-and intrainterval peaks. The base_cost series show the market value of the coins.
-The free-coin chart and its comparison overlay show the maximum for each selected
-hour or UTC day. The daily maximum is the largest hourly high in that day. The
-comparison legend identifies interval highs and closing values. Other metrics
-retain their optional OHLC view. Shortlist
+supplies all nine series plus the net PnL change chart. Selecting a new scope,
+price order or card restores the finest available interval. A day selection
+reuses the loaded hours. Horizontal orange and violet ticks show the stored interval highs
+and lows, including excursions that disappear by the close. The free-coin chart
+shows only the maximum for the selected hour, day or month. The base_cost series
+show the market value of the coins. The archive does not timestamp the high
+or low within an hour. Shortlist
 charts are prebuilt. The matrix card offers a confirmed single-configuration replay,
 shows its progress, then opens its verified cached series. The original top-ten
 and archive readers below continue to support older publications.
+
+The hourly or daily PnL chart uses the change in cumulative Equity since the
+preceding close. The reader includes the preceding interval at a window edge
+and uses zero only at the original empty start. A missing preceding close leaves
+a gap. Each interval high and low uses the same reference as its close.
+Percentages use the scope's peak spent over the entire study, as on the Equity
+chart. Monthly PnL keeps its own monthly peak spent denominator. Cards with
+dated NAV snapshots show changes between consecutive observations on their
+original fixed capital base. The original matrix card can use the S08 hourly
+supplement only for the same parent publication, scope, order and trade hash.
+All these views read the existing immutable series without a new replay or
+additional chart files.
 
 The offline calculation is `python -m scripts.run_accounting_study RUN_DIR`
 after preparing the pinned binaries in `RUN_DIR/builds` with
@@ -411,3 +423,184 @@ the new publication. The restored table was also exercised in local headless Chr
 retains the overview, double-click opens the matching configuration, venue/month
 switching and another browser tab remain independent, and browser Back restores
 the overview. This does not claim inspection on the user's laptop.
+
+The SSH viewer serves the original annual control at
+`/module1/backtesting/s08-t16-e08-g04`. The linked `s08-t16-e08-g04-results`
+page compares grid steps 3–5% and coin TP 8–12% in half-point increments.
+Each price order uses its own annual net realized profit divided by 12 and
+annual peak spent. Both orders must reach 10%. If none qualifies, the same
+steps are tested at TP 12.5–15%. The baseline covers 5,212 pairs across seven
+venues from November 2025 through October 2026.
+
+`python -m scripts.run_s08_study prepare WORK --after-risk RISK_STUDY`
+publishes the archived control and three verified comparisons.
+`python -m scripts.run_s08_study run WORK` waits for the bound risk publication
+and the shared worker, verifies the single-control hourly replays against both
+archived paths, then runs the remaining configurations. A restart of the same
+command uses verified batches and compatible checkpoints. The viewer follows
+the published card and comparison automatically.
+
+The SSH homepage can open the consolidated catalog through
+`GRID_RESULTS_GALLERY=/opt/grid-runs/results-viewer-ssh/catalog/current.json`.
+Each row identifies its study, configuration, scenario, period and price order.
+A period selects complete UTC runs ending on 31 October 2026. The homepage
+defaults to the two years starting on 1 November 2024. The one-year option
+starts on 1 November 2025. The unit selector on the homepage and cards supports
+percentages (default) and USDT. The second column shows net realized profit
+divided by the number of months. In percentage mode it also divides by peak
+simultaneous spent and multiplies by 100. Switching units sorts the selected
+period by the displayed measure. The `units=usdt` query parameter keeps the
+choice in card links. Archived charts use saved financial amounts for USDT.
+Click any column header to sort the entire filtered result set. Click it again
+to reverse the order. The TP headers use the total signal count over the
+period. Missing values sort last in either direction.
+A single click on an ordinary table cell opens the prepared card. The back
+button returns to the same filters, sort order and page. A card can switch
+price orders when the same study contains the matching scenario and dates.
+
+The third column shows the lower of the OHLC and OLHC monthly RP values in
+the selected units. This is the default descending sort key. Both rows stay
+visible. The overview counts matching configurations once across all filtered
+pages and shows the best of these lower values. A price-order filter restricts
+the rows shown while the comparison still uses both paths. Matching requires
+the same run, configuration ID, scenario apart from order, period and known
+pair count. Legacy records without pair counts retain their order switch.
+The 10% target always uses the unrounded percentage on both paths, even in
+USDT mode. The viewer reads verified summary frames once per edition.
+
+The catalog accepts archived results with a recoverable financial time series.
+An ID, run receipt or terminal balance alone cannot supply a chart. Charts
+retain their original observation dates and denominator. Reported RP uses net
+closures and the peak deployed principal where the source supports that ratio.
+Detail cards plot spent, the three quote balances and the three marked base
+balances. For monthly archives the free base chart uses the highest observed
+free value in each UTC month. Archived hourly highs retain peaks between order
+acknowledgements.
+A month with zero peak spent, zero closing inventory and no fills has zero
+free base throughout. Missing observations remain gaps. A final reserve alone
+supplies one point on the last month. Sparse series show individual markers over
+the original calendar. A singleton also shows its value, units and UTC month in
+text. Neither the final free balance nor the maximum free balance determines
+the split of marked inventory for other months. Funded cards label their original
+initial-equity denominator.
+
+The main page links to the verified hourly cards in both price orders. For
+two-year studies the execution filter selects cards with a matching history
+of changes in spent. It applies to the entire filtered set before pagination.
+The display reads the compact `grid-exact-spent-events-v1` tape for the selected
+card, with its original integer scale and exceptions. Each step is the value
+after all executions in one simulated price phase. The month and day selectors
+only restrict the visible interval. A fills tape cannot supply the marked value
+of unsold inventory between trades.
+
+The December 16 archive refresh matched supplementary tapes from the verified
+seven-wallet study by configuration, order, trade hash, historical window and
+market count. All 29,050 scope-month closing amounts and peaks matched the
+original exact values on the 166 cards. The original card and source files
+remain separate. Further gallery extensions retain those immutable chart packs.
+For engine results with timing fields, the viewer shows the actual minute and
+phase of the first monthly peak of spent and the maximum drawdown. The monthly
+calendar masks identify the days with BUY and SELL executions. They cannot
+give intraday timestamps or the number of trades per day.
+TP columns show monthly counts of exit signals. Empty cells indicate missing
+signal history. An observed month without signals has a count of zero.
+When the complete exit history is available, a separate timeline shows each
+signal by venue, UTC minute and simulated O/H/L/C phase in the selected order.
+The phase is encoded in the timestamp and does not represent elapsed seconds.
+Event counts must match the saved monthly counters for every scope. The UTC day
+selector narrows the individual signal timeline and leaves monthly totals intact.
+
+Cards compare both orders above the charts. The links on each card jump to
+results, balances, exchange activity, TP signals and strategy rules. Coverage,
+holding times and exit delays appear where the study saved them. Hovering near
+a line highlights it and shows the values for that UTC observation. Orange
+triangles mark highs and violet triangles mark lows. Large markers denote
+series-wide extremes and small ones denote local turns. Flat runs use their
+first point and constant series have no markers. A gap breaks a series. Steps
+connect stored observations without smoothing, resampling or estimating the
+trajectory between them. Wheel zoom changes marker sizes on dense hourly
+charts while retaining every observation. Hover values show up to 15 significant
+digits. Zoom cannot recover intramonth turns from month-end observations.
+
+`python -m scripts.build_results_gallery prepare STAGING_DIR` reads the
+archived publications offline. The `finish` action accepts a verified additional
+publication with `--extra PUBLICATION`. It checks each binary frame and index,
+then atomically switches the catalog pointer. Identical series share one binary
+frame. Opening a card reads its saved frames.
+
+### Verified UTC daily balance supplements
+
+A card prefers saved hours, then verified days, and retains the original monthly
+graphs. The offline daily replay observes every source phase and LIMIT order
+transition before retaining the opening, high, low and close of each UTC day.
+An interval with no changes carries the last balance within the scope's own
+calendar. The day identifies the interval of each extreme. The time and order
+of the high and low within it are unknown. Daily PnL is the change since the
+preceding day-end Equity, with zero cumulative PnL at the original empty start.
+The displayed monthly curve takes free quote and the BUY reserve from the
+last daily close. Some legacy monthly observers sampled these two amounts
+after the next month's first ranking update. Verified days also supply
+missing SELL reserves and monthly free-base peaks. Originals stay immutable.
+
+Use the offline scheduler in `scripts/run_daily_balances.py` with frozen monthly
+plans and their compatible binaries. It keeps price orders and different
+source, trading and risk settings separate, shares the reader across up to 144
+configurations, and assigns up to 32 worker slots. The default groups up to
+four readers. A multi-packet selection can use six concurrent readers with
+fixed CPU shares. The daily scheduler reserves up to 90 GiB of worker RSS in
+total, allowing for each packet's mapped feature files. It retains the 32 GiB
+available RAM and disk floors and the 250 GiB artifact limit. When a packet
+exceeds its RSS reservation, the other readers continue. That packet waits for
+a larger reservation and available RAM, then retries from its verified prefix
+or starts fresh if it has no checkpoint. Concurrent admission counts the full
+quota of every active worker even before it allocates memory. Waiting packets
+take turns in arrival order. When all readers are idle the oldest packet whose
+working set fits may run alone. A worker that hit the host RAM floor retries
+alone to avoid synchronized retries. Failed attempts remain in
+`.attempts/`. A packet that exceeds the entire budget is reported separately
+and prevents completion. Disk errors and validation failures do not trigger a
+memory retry.
+Ranked daily LIMIT replays read bounded per-source windows. They retain the
+full UTC observation calendar and compute exact prices for open positions,
+eligible orders and pending changes. The latest observed mark of an inactive
+flat pair is synchronized before ranking changes, scope exits and checkpoints.
+Setting `selection_optimizations=false` uses the full chronological walk.
+Hourly mode retains its single-configuration requirement. The worker writes
+checksummed frames to `series.bin`. Resume requires the same build and plan,
+a verified checkpoint and its matching output prefix.
+
+After verifying the original run and replay, run
+`python -m scripts.publish_daily_balances PREFLIGHT OUTPUT` with the saved
+preflight and native verification receipt. The publisher rechecks each parent
+packet's original result hash, calendar, trades and closing balances. It writes
+exact MessagePack values in compressed 56-day blocks and a SQLite index into a
+separate directory. The reader follows the atomic `daily/current.json` pointer
+and checks the original publication, card ID, trade hash, scope, RP and peak
+spent. A request in Streamlit can only read prepared data.
+
+For an approved subset with a frozen `run.json` and matching native receipts,
+`python -m scripts.publish_daily_selection DIRECTORY MANIFEST_SHA256` follows
+the independent calculation, verifies each packet and attaches daily frames.
+The final gallery update adds selected supplemental studies and missing
+monthly counters in a new edition. A global exit emits one portfolio signal.
+Each venue exit emits its own signal. Repricing, SELL fills and cycle resets
+emit none. The publisher checks the scope, UTC phase, global cycle count,
+and any archived episodes and monthly counters. An older run without a
+signal journal cannot establish zero signals.
+
+### Standalone daily stability studies
+
+Run `python -m scripts.publish_stability_gallery STUDY_DIRECTORY --publish`
+after R10 or R11 reaches `COMPLETE`. Omitting `--publish` checks staging without
+selecting a new edition. The command verifies each trajectory against its
+packet and ranking, stages daily charts and separate TP journals, and checks
+the appended gallery before switching its pointer. Prior editions and packs
+remain readable. To roll back, restore the prior catalog edition in
+`catalog/current.json` by atomic replacement. The additive daily index can stay
+in place because lookups require the source digest, record ID and trade hash.
+
+The R11 venue table uses observed days and months for each venue. BUY and SELL
+on the same date count as one active day. The TP wait summary shows both the
+cost-weighted wait of completed SELLs and the observed wait including unsold
+balances through the end of the window. Minute repricing and allowing new BUYs
+on released pairs are independent settings.

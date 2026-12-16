@@ -79,8 +79,9 @@ def test_tick_seed_exit_minimum_equality_and_open_remainder(
         assert F(total["base_cost_used"]) == 5 and F(total["base_cost_free"]) == 0
 
 
+@pytest.mark.parametrize("release", [False, True])
 def test_global_adopts_original_venue_limit_and_restores_pending_exit(
-    tmp_path: Path, binary: Path
+    tmp_path: Path, binary: Path, release: bool
 ) -> None:
     # Venue A exits at 103, then falls to 102. At that point B lifts the whole
     # portfolio over +4%. A must retain 103, even after global takeover.
@@ -88,6 +89,7 @@ def test_global_adopts_original_venue_limit_and_restores_pending_exit(
     b = source(tmp_path / "prices", "gate", "B", [100, 98, 110, 110, 110, 112])
     directory = tmp_path / "full"
     plan = plan_for([a, b], directory, venue_tp="2", global_tp="4")
+    plan["release_closed_pairs_on_global_tp_v1"] = release
     result = runner.engine_run(binary, plan, directory)["summary"]["configurations"]
     sales = [r for r in trades(directory) if r["side"] == "SELL"]
     assert [(x["source_id"], F(x["price"]), x["timestamp_ms"], x["exit_scope"]) for x in sales] == [
@@ -100,6 +102,7 @@ def test_global_adopts_original_venue_limit_and_restores_pending_exit(
     checkpoint = json.loads((paused / "engine/checkpoint.latest.json").read_bytes())
     state = checkpoint["configurations"][0]
     assert state["aggregate_cycles"]["global"]["exiting"]
+    assert all(p.get("pending_global_sell", False) is release for p in state["pairs"])
     assert [(F(p["sell"]), F(p["accepted_sell_lots"])) for p in state["pairs"]] == [
         (F(103), F(1)),
         (F(110), F(1)),
@@ -129,3 +132,94 @@ def test_next_phase_of_same_minute_can_fill_aggregate_order(tmp_path: Path, bina
         ("SELL", F(105), START + 61_000),
         ("BUY", F(104), START + 62_000),
     ]
+
+
+def test_global_release_owns_only_original_inventory_and_resumes(
+    tmp_path: Path, binary: Path
+) -> None:
+    prices = tmp_path / "prices"
+    slow = source(prices, "bingx", "A", [100, 100, 95, 95, 95, 101, 101])
+    fast = source(prices, "gate", "B", [100, 106, 107, 112, 113, 100, 100])
+    late = source(prices, "gate", "C", [100, 104, 105, 100, 100], [2, 3, 4, 5, 6])
+    # D first appears on the same venue as the outstanding A sell.
+    other = source(prices, "bingx", "D", [100, 100, 100, 100, 100], [2, 3, 4, 5, 6])
+    full = tmp_path / "full"
+    plan = dict(
+        plan_for([slow, other, fast, late], full, venue_tp="2"),
+        release_closed_pairs_on_global_tp_v1=True,
+    )
+    result = runner.engine_run(binary, plan, full)["summary"]["configurations"]
+    events = trades(full)
+
+    def selected(symbol: str, side: str) -> list[dict[str, Any]]:
+        return [e for e in events if e["source_id"] == symbol and e["side"] == side]
+
+    assert [
+        (e["timestamp_ms"], F(e["price"]), e["exit_scope"]) for e in selected(slow["id"], "SELL")
+    ] == [(START + 300_000, F(100), "global")]
+    assert selected(fast["id"], "SELL")[0]["timestamp_ms"] == START + 120_000
+    assert selected(fast["id"], "BUY")[1]["timestamp_ms"] == START + 121_000
+    assert all(
+        selected(s["id"], "BUY")[0]["timestamp_ms"] == START + 120_000 for s in (late, other)
+    )
+    venue_exits = [e for e in events if e.get("exit_scope") == "venue"]
+    assert {(e["source_id"], F(e["price"])) for e in venue_exits} == {
+        (fast["id"], F(112)),
+        (late["id"], F(104)),
+    }
+    assert all(e["timestamp_ms"] == START + 240_000 for e in venue_exits)
+
+    # Stop after the fast SELL. Gate is rearmed with an open 100-cost C bought in
+    # the same point. Its purchase fee must still count against the next target.
+    paused = tmp_path / "paused"
+    runner.engine_run(
+        binary,
+        dict(plan, output_dir=str(paused / "engine"), stop_after_blocks=3),
+        paused,
+        expected_codes=(3,),
+    )
+    state = json.loads((paused / "engine/checkpoint.latest.json").read_bytes())["configurations"][0]
+    assert [p.get("pending_global_sell", False) for p in state["pairs"]] == [
+        True,
+        False,
+        False,
+        False,
+    ]
+    gate = state["aggregate_cycles"]["venues"][1]
+    assert gate["last_exit_ms"] == START + 120_000 and F(gate["baseline_fees"]) == F("0.412")
+    assert F(gate["baseline_realized_gross"]) == 6 and F(gate["peak_spent"]) == 207
+    assert state["aggregate_cycles"]["global"]["pending_original_positions"] == 1
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    resumed = runner.copy_checkpoint(binary, paused, restored)
+    assert runner.engine_run(binary, resumed, restored)["summary"]["configurations"] == result
+    assert trades(restored) == events
+    cycles = result[0]["aggregate_cycles"]
+    assert (
+        cycles["global"]["last_exit_ms"] == START + 300_000
+        and cycles["global"]["open_positions"] > 0
+    )
+    assert cycles["venues"][1]["last_exit_ms"] == START + 240_000
+    at_reset = [e for e in events if e["timestamp_ms"] <= START + 300_000]
+    realized = sum((F(e["price"]) * F(e["quantity"]) for e in at_reset if e["side"] == "SELL"), F())
+    # Acquisition costs of all four closures: B seed, B reseed, C and A.
+    closed_cost = F(100 + 107 + 100 + 100)
+    assert F(cycles["global"]["baseline_realized_gross"]) == realized - closed_cost
+    assert F(cycles["global"]["baseline_fees"]) == (realized + closed_cost) / 500
+
+
+def test_release_without_global_signal_preserves_trades_and_finances(
+    tmp_path: Path, binary: Path
+) -> None:
+    src = source(tmp_path / "prices", "gate", "C", [100, 90, 95, 100])
+    old, new = tmp_path / "old", tmp_path / "new"
+    plan = plan_for([src], old, global_tp="15")
+    before = runner.engine_run(binary, plan, old)["summary"]["configurations"][0]
+    after = runner.engine_run(
+        binary,
+        dict(plan, output_dir=str(new / "engine"), release_closed_pairs_on_global_tp_v1=True),
+        new,
+    )["summary"]["configurations"][0]
+    for scope in [after["aggregate_cycles"]["global"], *after["aggregate_cycles"]["venues"]]:
+        assert scope.pop("pending_original_positions") == 0
+    assert before == after and trades(old) == trades(new)

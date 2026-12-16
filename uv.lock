@@ -561,6 +561,7 @@ dev = [
     { name = "detect-secrets" },
     { name = "hypothesis" },
     { name = "mypy" },
+    { name = "numpy" },
     { name = "pandas" },
     { name = "pip-audit" },
     { name = "pyarrow" },
@@ -571,9 +572,11 @@ dev = [
     { name = "types-pyyaml" },
 ]
 research = [
+    { name = "numpy" },
     { name = "pyarrow" },
 ]
 viewer = [
+    { name = "numpy" },
     { name = "pandas" },
     { name = "pyarrow" },
     { name = "streamlit" },
@@ -593,6 +596,7 @@ dev = [
     { name = "detect-secrets", specifier = "==1.5.0" },
     { name = "hypothesis", specifier = "==6.170.14" },
     { name = "mypy", specifier = "==2.4.1" },
+    { name = "numpy", specifier = "==2.5.5" },
     { name = "pandas", specifier = "==3.1.1" },
     { name = "pip-audit", specifier = "==2.10.1" },
     { name = "pyarrow", specifier = "==26.0.1" },
@@ -602,8 +606,12 @@ dev = [
     { name = "streamlit", specifier = "==1.67.0" },
     { name = "types-pyyaml", specifier = "==6.0.12.20261103" },
 ]
-research = [{ name = "pyarrow", specifier = "==26.0.1" }]
+research = [
+    { name = "numpy", specifier = "==2.5.5" },
+    { name = "pyarrow", specifier = "==26.0.1" },
+]
 viewer = [
+    { name = "numpy", specifier = "==2.5.5" },
     { name = "pandas", specifier = "==3.1.1" },
     { name = "pyarrow", specifier = "==26.0.1" },
     { name = "streamlit", specifier = "==1.67.0" },

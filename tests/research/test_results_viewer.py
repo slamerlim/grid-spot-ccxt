@@ -424,10 +424,11 @@ def test_monthly_charts_keep_month_axis_and_gaps_without_changing_exact_rows(
         (("sharpe", "sortino"), False),
     ):
         spec = app_module.monthly_chart(months["total"], keys, "Fixture", bars=bars).to_dict()
-        assert spec["encoding"]["x"]["field"] == "month"
-        assert spec["encoding"]["x"]["type"] == "ordinal"
+        base = spec["layer"][0]
+        assert base["encoding"]["x"]["field"] == "month"
+        assert base["encoding"]["x"]["type"] == "ordinal"
         if not bars:
-            assert spec["mark"]["invalid"] == "break-paths-show-domains"
+            assert base["mark"]["invalid"] == "break-paths-show-domains"
         plotted = next(iter(spec["datasets"].values()))
         if keys == ("sharpe", "sortino"):
             assert all(row["value"] is None for row in plotted)
@@ -447,9 +448,11 @@ def test_detail_trajectory_uses_one_scope_peak_for_every_point() -> None:
         "detail": {"orders": [0, 3, 1, 2, 0, 1, 2, 3]},
     }
     chart = app_module.trajectory_chart([interval], "pnl", "PnL", Fraction(10, 3))
-    assert chart.data["value"].tolist() == [20, -10, 40, 10]
-    assert "%" in chart.to_dict()["encoding"]["y"]["title"]
-    assert "USDT" not in str(chart.to_dict())
+    spec = chart.to_dict()
+    (points,) = spec["datasets"].values()
+    assert [point["value"] for point in points] == [20, -10, 40, 10]
+    assert "%" in spec["layer"][0]["encoding"]["y"]["title"]
+    assert "USDT" not in str(spec)
 
 
 def test_only_valid_double_click_id_opens_permalink(

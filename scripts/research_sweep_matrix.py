@@ -438,6 +438,9 @@ def configuration_at(identity: dict[str, Any], ordinal: int) -> dict[str, Any]:
 
 
 def _check_configuration_parameters(row: dict[str, Any], expected: dict[str, Any]) -> None:
+    for field in ("addition_age_v1", "max_additions_v1", "position_tp_v1"):
+        if row.get(field) != expected.get(field):
+            raise ValueError(f"batch configuration differs: {field}")
     fields = ["step_pct", "tp_pct", "exchange_tp_pct", "global_tp_pct"]
     if "grid_depth_pct" in expected or "grid_depth_pct" in row:
         fields.append("grid_depth_pct")

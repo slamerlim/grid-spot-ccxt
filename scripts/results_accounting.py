@@ -58,6 +58,19 @@ PROFIT_BASES = {
 PROFIT_FIELDS = ("profit_closed", "profit_30d", *PROFIT_BASES)
 
 
+def annual_rp_per_month(scope: Mapping[str, Any], units: str = "pct") -> Fraction | None:
+    """Mean of the twelve calendar months, as net quote profit or a share of peak spent."""
+    peak = Fraction(scope["spent_max"])
+    if peak < 0:
+        raise ValueError("Negative peak spent")
+    monthly = Fraction(scope["rp"]) / 12
+    if units == "usdt":
+        return monthly
+    if units != "pct":
+        raise ValueError("Unknown display units")
+    return 100 * monthly / peak if peak else None
+
+
 def profit_metrics(profit_closed: Fraction, scope: Mapping[str, Any]) -> dict[str, str | None]:
     """Scale the sum of positive net closures to 30 days and the three spent bases."""
     minutes = scope["minutes"]
@@ -87,8 +100,8 @@ def profit_metrics(profit_closed: Fraction, scope: Mapping[str, Any]) -> dict[st
 
 def _blocks(cat: DetailCatalog, kind: str, scope: str, first: int, end: int) -> Iterator[Any]:
     boundary = cat.metadata("committed_bytes")
-    # Consecutive hourly opens, closes and reserves often encode identical fractions.
-    decode = lru_cache(maxsize=1024)(_ext) if kind == "hours" else _ext
+    # Consecutive opens, closes and reserves often encode identical fractions.
+    decode = lru_cache(maxsize=1024)(_ext) if kind in ("hours", "days") else _ext
     for offset, size, checksum in cat.connection.execute(
         "SELECT offset,size,sha256 FROM records WHERE kind=? AND scope=? AND ordinal>=? "
         "AND ordinal<? ORDER BY ordinal",
@@ -260,6 +273,8 @@ class Publication:
 
     def _series_dir(self, group: str, period: str, order: str, cid: str) -> Path | None:
         if group == "shortlist":
+            if self.manifest.get("hourly_pending"):
+                return None
             return self._locate(group, period, order, cid)[0]
         from scripts.results_accounting_jobs import completed
 

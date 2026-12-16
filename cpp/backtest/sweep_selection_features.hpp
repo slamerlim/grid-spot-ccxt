@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace grid::sweep::selection {
 inline constexpr std::int64_t feature_hour_ms = 3'600'000;
@@ -29,6 +30,7 @@ int prepare_features(const std::string& plan_path);
 // Bind each source once, then use integer indexes without maps in the hot path.
 class FeatureReader {
 public:
+    explicit FeatureReader(const nlohmann::json& descriptor);
     FeatureReader(const std::string& path, const std::string& expected_sha256,
                   const std::string& expected_plan_sha256);
     ~FeatureReader();
@@ -44,5 +46,8 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    std::vector<std::unique_ptr<FeatureReader>> parts_;
+    std::vector<std::int64_t> starts_;
+    nlohmann::json coverage_;
 };
 } // namespace grid::sweep::selection

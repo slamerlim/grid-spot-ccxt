@@ -158,6 +158,64 @@ def rotating_case(tmp_path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]
     return sources, features
 
 
+def test_ranking_restores_reserve_before_same_phase_sell(tmp_path: Path, binary: Path) -> None:
+    # At hour two A returns to the ranking and immediately crosses SELL. Its
+    # pending BUY costs 90 before that sale releases any funds.
+    offsets = [0, 1, 60, 61, 120, 121]
+    a = source(tmp_path / "prices", "kucoin", "A", [100, 100, 100, 100, 120, 120], offsets)
+    b = source(tmp_path / "prices", "kucoin", "B", [50] * 6, offsets)
+    sources = [a, b]
+    features = feature_file(
+        tmp_path / "features.bin",
+        sources,
+        {
+            a["id"]: [observation(x) for x in (0.2, 0.01, 0.2)],
+            b["id"]: [observation(x, anchor=50) for x in (0.01, 0.2, 0.01)],
+        },
+    )
+    rows = []
+    for mode in ("summary", "daily", "hourly"):
+        directory = tmp_path / mode
+        plan = plan_for(sources, directory, features)
+        plan.update(balance_statistics=mode, trace=False)
+        rows.append(result(binary, plan, directory))
+    assert rows[0] == rows[1] == rows[2]
+    balances = rows[0]["balances"]
+    expected = (100 + 50) * F(501, 500) + 90
+    assert F(balances["total"]["capital"]) == F(balances["venues"][0]["capital"]) == expected
+    assert rows[0]["total"]["sell_count"] == 1
+
+
+def test_released_pair_still_needs_ranking_for_each_buy(tmp_path: Path, binary: Path) -> None:
+    # A never crosses its global SELL. B crosses and re-enters, then drops out
+    # of the hourly ranking before a price that crosses its next BUY.
+    offsets = [0, 1, 2, 60, 61]
+    a = source(tmp_path / "prices", "bingx", "A", [100, 100, 95, 90, 91], offsets)
+    b = source(tmp_path / "prices", "gate", "B", [100, 106, 107, 80, 75], offsets)
+    c = source(tmp_path / "prices", "htx", "C", [100, 100, 100, 100, 100], offsets)
+    sources = [a, b, c]
+    features = feature_file(
+        tmp_path / "features.bin",
+        sources,
+        {
+            a["id"]: [observation(0.3)] * 2,
+            b["id"]: [observation(0.2), observation(0.01)],
+            c["id"]: [observation(0.01), observation(0.2)],
+        },
+    )
+    work = tmp_path / "release"
+    plan = plan_for(sources, work, features, top_k=2)
+    plan["release_closed_pairs_on_global_tp_v1"] = True
+    plan["configurations"][0]["global_tp_pct"] = "2"
+    cfg = result(binary, plan, work)
+    events = trades(work)
+    assert cfg["aggregate_cycles"]["global"]["pending_original_positions"] == 1
+    assert [
+        e["timestamp_ms"] for e in events if e["source_id"] == b["id"] and e["side"] == "BUY"
+    ] == [START, START + 121_000]
+    assert next(e["timestamp_ms"] for e in events if e["source_id"] == c["id"]) >= START + HOUR
+
+
 def test_disabled_policy_preserves_existing_exact_trades_and_results(
     tmp_path: Path, binary: Path
 ) -> None:
@@ -353,8 +411,9 @@ def test_ladder_cache_distinguishes_rounded_seed_from_hourly_anchor(
     ]
 
 
+@pytest.mark.parametrize("venue_seats", [False, True])
 def test_one_asset_uses_one_venue_and_cannot_switch_while_old_inventory_remains(
-    tmp_path: Path, binary: Path
+    tmp_path: Path, binary: Path, venue_seats: bool
 ) -> None:
     offsets = [0, 1, 60, 61, 120, 121]
     a = source(tmp_path / "prices", "bingx", "A", [100, 90, 70, 120, 120, 120], offsets)
@@ -366,7 +425,10 @@ def test_one_asset_uses_one_venue_and_cannot_switch_while_old_inventory_remains(
     sources = [a, other]
     features = feature_file(tmp_path / "features.bin", sources, observations)
     directory = tmp_path / "venues"
-    report = result(binary, plan_for(sources, directory, features, top_k=2), directory)
+    plan = plan_for(sources, directory, features, top_k=2)
+    if venue_seats:
+        plan["configurations"][0]["portfolio_selection_v1"]["one_per_venue"] = True
+    report = result(binary, plan, directory)
     rows = trades(directory)
     held: dict[str, F] = {}
     for row in rows:
@@ -381,6 +443,62 @@ def test_one_asset_uses_one_venue_and_cannot_switch_while_old_inventory_remains(
     old_sale = next(row for row in rows if row["source_id"] == a["id"] and row["side"] == "SELL")
     assert first_new_buy["timestamp_ms"] >= old_sale["timestamp_ms"]
     assert len(report["portfolio_selection"]["end_selected"]) == 1
+
+
+def test_venue_seats_after_best_venue_then_fill_in_rank_order(tmp_path: Path, binary: Path) -> None:
+    ratings = [
+        ("bingx", "A", 1.0),
+        ("bingx", "B", 0.9),
+        ("bingx", "C", 0.9),
+        ("gate", "A", 1.0),
+        ("gate", "D", 0.1),
+        ("xt", "A", 0.99),
+        ("htx", "E", 0.0),
+    ]
+    sources = [
+        source(tmp_path / "prices", venue, asset, [100, 100], [0, 60])
+        for venue, asset, _ in ratings
+    ]
+    features = feature_file(
+        tmp_path / "features.bin",
+        sources,
+        {
+            market["id"]: [observation(score, exchanges=int(score > 0))] * 2
+            for market, (_, _, score) in zip(sources, ratings, strict=True)
+        },
+    )
+    full = tmp_path / "ranked"
+    plan = plan_for(sources, full, features, top_k=3)
+    global_cfg = plan["configurations"][0]
+    plan["configurations"].append(
+        dict(
+            global_cfg,
+            id="represented",
+            portfolio_selection_v1=dict(global_cfg["portfolio_selection_v1"], one_per_venue=True),
+        )
+    )
+    # Exercise the prepared and reference rankers. Detailed trace disables early termination.
+    plan.update(trace=False, balance_statistics="summary", threads=2, scheduler="dynamic")
+    expected = runner.engine_run(binary, plan, full)["summary"]["configurations"]
+    assert [
+        {r["source_id"] for r in cfg["portfolio_selection"]["end_selected"]} for cfg in expected
+    ] == [
+        {"bingx:A/USDT", "bingx:B/USDT", "bingx:C/USDT"},
+        {"bingx:A/USDT", "bingx:B/USDT", "gate:D/USDT"},
+    ]
+    assert "one_per_venue" not in expected[0]["portfolio_selection"]
+    assert expected[1]["portfolio_selection"]["one_per_venue"] is True
+    serial = tmp_path / "serial"
+    slow = dict(plan, output_dir=str(serial / "engine"), threads=1, selection_optimizations=False)
+    assert runner.engine_run(binary, slow, serial)["summary"]["configurations"] == expected
+    paused, resumed = tmp_path / "paused", tmp_path / "resumed"
+    stopped = dict(
+        plan, output_dir=str(paused / "engine"), stop_after_blocks=1, max_timestamp_groups=1
+    )
+    runner.engine_run(binary, stopped, paused, expected_codes=(3,))
+    resumed.mkdir()
+    resumed_plan = runner.copy_checkpoint(binary, paused, resumed)
+    assert runner.engine_run(binary, resumed_plan, resumed)["summary"]["configurations"] == expected
 
 
 def test_full_ladder_plan_includes_minimum_seed_floor_level_and_exact_buy_fees(
@@ -525,6 +643,11 @@ def test_rotation_checkpoint_and_relocated_feature_cache_match_uninterrupted_run
         {"top_k": 93, "weight": "fixed", "score": "sigma"},
         {"top_k": 1, "weight": "unknown", "score": "sigma"},
         {"top_k": 1, "weight": "fixed", "score": "unknown"},
+        {"top_k": 3, "weight": "fixed", "score": "sigma", "one_per_venue": "true"},
+        *[
+            dict(top_k=1, weight="fixed", score="sigma", first_buy_confirm_reviews=value)
+            for value in (0, 3, True, 1.5, 2**32 + 2)
+        ],
     ],
 )
 def test_invalid_selection_policy_refuses_financial_publication(
@@ -535,6 +658,117 @@ def test_invalid_selection_policy_refuses_financial_publication(
     plan = plan_for(sources, directory, features)
     plan["configurations"][0]["portfolio_selection_v1"] = policy
     assert "selection" in run_failure(binary, plan, directory).lower()
+
+
+def test_confirm_first_buy_on_same_venue_then_reenter_without_waiting(
+    tmp_path: Path, binary: Path
+) -> None:
+    offsets = [0, 60, 120, 121, 122]
+    sources = [
+        source(tmp_path / "prices", v, "A", [100, 100, 100, 120, 90], offsets)
+        for v in ("gate", "okx")
+    ]
+    features = feature_file(
+        tmp_path / "features.bin",
+        sources,
+        {
+            sources[0]["id"]: [observation(x) for x in (0.5, 0.1, 0.1)],
+            sources[1]["id"]: [observation(x) for x in (0.1, 0.5, 0.5)],
+        },
+    )
+    full = tmp_path / "full"
+    plan = plan_for(sources, full, features)
+    plan["configurations"][0]["portfolio_selection_v1"]["first_buy_confirm_reviews"] = 2
+    expected = result(binary, plan, full)
+    events = trades(full)
+    assert {e["source_id"] for e in events} == {sources[1]["id"]}
+    assert events[0]["timestamp_ms"] == START + 2 * HOUR
+    assert any(e["side"] == "SELL" and e["timestamp_ms"] == START + 121 * 60_000 for e in events)
+    assert any(e["side"] == "BUY" and e["timestamp_ms"] == START + 122 * 60_000 for e in events)
+    assert expected["portfolio_selection"]["first_buy_confirm_reviews"] == 2
+
+    # Stop between the first and second OKX reviews, then after confirmation.
+    for blocks in (2, 3):
+        paused, restored = tmp_path / f"paused-{blocks}", tmp_path / f"restored-{blocks}"
+        stopped = dict(plan, output_dir=str(paused / "engine"), stop_after_blocks=blocks)
+        runner.engine_run(binary, stopped, paused, expected_codes=(3,))
+        restored.mkdir()
+        resumed = runner.copy_checkpoint(binary, paused, restored)
+        assert result(binary, resumed, restored) == expected
+        assert trades(restored) == events
+
+
+def test_missing_review_cancels_pending_first_buy_until_reconfirmed(
+    tmp_path: Path, binary: Path
+) -> None:
+    a = source(tmp_path, "gate", "A", [100, 100, 120, 70, 65, 62], [0, 60, 61, 180, 181, 240])
+    features = feature_file(tmp_path / "features.bin", [a], {a["id"]: [observation(1)] * 5})
+    work = tmp_path / "run"
+    plan = plan_for([a], work, features)
+    plan["configurations"][0]["portfolio_selection_v1"]["first_buy_confirm_reviews"] = 2
+    result(binary, plan, work)
+    assert [(e["timestamp_ms"] - START, e["side"]) for e in trades(work)] == [
+        (HOUR, "BUY"),
+        (61 * 60_000, "SELL"),
+        (4 * HOUR, "BUY"),
+    ]
+
+
+@pytest.mark.parametrize("close_outside", [False, True])
+def test_confirmation_gates_only_new_positions_while_open_sells_keep_their_tp(
+    tmp_path: Path, binary: Path, close_outside: bool
+) -> None:
+    offsets = [0, 60, 61, 120, 121, 180, 181, 182, 240]
+    high = 120 if close_outside else 70
+    a = source(tmp_path, "gate", "A", [100, 100, 100, 70, high, 70, 140, 60, 62], offsets)
+    b = source(tmp_path, "okx", "B", [100] * len(offsets), offsets)
+    features = feature_file(
+        tmp_path / "features.bin",
+        [a, b],
+        {
+            a["id"]: [observation(x) for x in (1, 1, 0, 1, 1)],
+            b["id"]: [observation(x) for x in (0, 0, 1, 0, 0)],
+        },
+    )
+    work = tmp_path / "run"
+    plan = plan_for([a, b], work, features)
+    plan["configurations"][0]["portfolio_selection_v1"]["first_buy_confirm_reviews"] = 2
+    result(binary, plan, work)
+    events = [
+        (e["side"], (e["timestamp_ms"] - START) // 60_000)
+        for e in trades(work)
+        if e["source_id"] == a["id"]
+    ]
+    assert events[0] == ("BUY", 60)
+    assert not any(s == "BUY" and 120 <= t < 180 for s, t in events)
+    assert (("BUY", 180) in events) == (not close_outside)
+    assert ("SELL", 121 if close_outside else 181) in events
+    assert ("BUY", 182) not in events
+    assert events[-1] == ("BUY", 240)
+
+
+def test_one_review_matches_legacy_and_two_reviews_can_share_a_batch(
+    tmp_path: Path, binary: Path
+) -> None:
+    sources, features = rotating_case(tmp_path)
+    work = tmp_path / "default"
+    plan = plan_for(sources, work, features)
+    plan.update(balance_statistics="summary", trace=False)
+    previous = result(binary, plan, work)
+    explicit = tmp_path / "explicit"
+    control = plan["configurations"][0]
+    control["portfolio_selection_v1"]["first_buy_confirm_reviews"] = 1
+    challenger = dict(
+        control,
+        id="wait-two",
+        portfolio_selection_v1=dict(control["portfolio_selection_v1"], first_buy_confirm_reviews=2),
+    )
+    both = dict(
+        plan, configurations=[control, challenger], threads=2, output_dir=str(explicit / "engine")
+    )
+    rows = runner.engine_run(binary, both, explicit)["summary"]["configurations"]
+    assert rows[0] == previous
+    assert rows[1]["total"]["buy_count"] == 0
 
 
 def test_changed_feature_bytes_and_source_bindings_are_rejected(
@@ -736,3 +970,141 @@ def test_feature_publication_is_exclusive_and_preserves_failed_partial(
     assert failure.returncode != 0
     assert not bad_output.exists()
     assert Path(str(bad_output) + ".partial").is_file()
+
+
+@pytest.mark.parametrize("minutes", [15, 30, 60, 120, 240])
+def test_variable_bars_match_independent_calendar_and_resume_across_parts(
+    tmp_path: Path, binary: Path, minutes: int
+) -> None:
+    # A single missing minute invalidates its complete bar. All preceding
+    # prices form a known alternating series. Part boundaries cut the lookback.
+    lookback = 30 * 1440 // minutes
+    nreturns = 7 * 1440 // minutes
+    missing = 30 * 1440 + 1
+    offsets = [m for m in range((lookback + 2) * minutes) if m != missing]
+    closes = [100.0 + (m // minutes) % 2 for m in offsets]
+    market = source(tmp_path / "prices", "okx", "A", closes, offsets)
+    plan_path, _ = prepare_feature_plan(tmp_path / "features", [market], 1)
+    plan = json.loads(plan_path.read_bytes())
+    plan.update(
+        schema="grid-portfolio-selection-features-v2",
+        bar_minutes=minutes,
+        end_ms=START + (lookback + 3) * minutes * 60000,
+        part_bytes=6200,
+    )
+    runner.write_json(plan_path, plan)
+    done = subprocess.run(
+        [binary, "selection-features", plan_path], capture_output=True, check=True
+    )
+    parts = json.loads(done.stdout)["parts"]
+    assert len(parts) > 1
+    observations = []
+    for part in parts:
+        file = Path(part["path"])
+        assert file.stat().st_size <= 6200 and runner.sha256(file) == part["sha256"]
+        observations.extend(decode_features(file)[market["id"]])
+    assert len(observations) == lookback + 3 and observations[0][3] == 0
+    assert observations[nreturns][3] == 1 and observations[nreturns + 1][3] == 7
+    logs = [math.log((100 + (i + 1) % 2) / (100 + i % 2)) for i in range(nreturns)]
+    assert observations[nreturns + 1][4] == pytest.approx(
+        stdev(logs) * math.sqrt(1440 / minutes), rel=1e-12
+    )
+    assert observations[nreturns + 1][5] == pytest.approx(
+        abs(sum(logs)) / sum(map(abs, logs)), abs=1e-13
+    )
+    assert observations[lookback - 1][3] == 7
+    assert observations[lookback][3] == 15 and observations[lookback][6] == pytest.approx(
+        1 - 100 / 101
+    )
+    assert observations[lookback + 1][3] == 0 and observations[lookback + 2][3] == 1
+    # Only the last three bars trade, but the global cache keeps its historical warmup.
+    work = tmp_path / "full"
+    job = plan_for([market], work, {"parts": parts})
+    job.update(
+        start_ms=START + (lookback - 1) * minutes * 60000,
+        end_ms=plan["end_ms"],
+        selection_review_minutes=minutes,
+        max_timestamp_groups=4,
+    )
+    expected = result(binary, job, work)
+    assert expected["portfolio_selection"]["updates"] == 3
+    stopped = tmp_path / "stopped"
+    runner.engine_run(
+        binary,
+        dict(job, output_dir=str(stopped / "engine"), stop_after_blocks=4),
+        stopped,
+        expected_codes=(3,),
+    )
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    resumed = runner.copy_checkpoint(binary, stopped, restored)
+    assert result(binary, resumed, restored) == expected
+    assert (work / "engine/trades.jsonl").read_bytes() == (
+        restored / "engine/trades.jsonl"
+    ).read_bytes()
+    if minutes == 120:
+        too_early = tmp_path / "incomplete-review"
+        assert "review must use complete feature bars" in run_failure(
+            binary,
+            dict(job, output_dir=str(too_early / "engine"), selection_review_minutes=60),
+            too_early,
+        )
+    if minutes == 15:
+        hourly = tmp_path / "hourly"
+        hour_job = dict(job, output_dir=str(hourly / "engine"), selection_review_minutes=60)
+        row = result(binary, hour_job, hourly)
+        assert row["portfolio_selection"]["updates"] == 2
+        bad = tmp_path / "noncontiguous"
+        broken = dict(
+            job, output_dir=str(bad / "engine"), selection_features={"parts": parts[1:2] + parts}
+        )
+        assert "noncontiguous" in run_failure(binary, broken, bad)
+        damaged = tmp_path / "damaged"
+        path = Path(parts[-1]["path"])
+        data = path.read_bytes()
+        path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        assert "SHA256" in run_failure(
+            binary, dict(job, output_dir=str(damaged / "engine")), damaged
+        )
+
+
+def test_quarter_hour_rank_can_change_only_after_a_completed_bar(
+    tmp_path: Path, binary: Path
+) -> None:
+    warmup = 30 * 1440
+    offsets = list(range(warmup + 60))
+    a = source(tmp_path / "prices", "okx", "A", [100 + (m // 15) % 2 for m in offsets], offsets)
+    b = source(
+        tmp_path / "prices",
+        "gate",
+        "B",
+        [150 if warmup + 14 <= m < warmup + 30 else 100 for m in offsets],
+        offsets,
+    )
+    sources = [a, b]
+    path, _ = prepare_feature_plan(tmp_path / "features", sources, 1)
+    plan = json.loads(path.read_bytes())
+    plan.update(
+        schema="grid-portfolio-selection-features-v2",
+        bar_minutes=15,
+        end_ms=START + (warmup + 60) * 60_000,
+    )
+    runner.write_json(path, plan)
+    done = subprocess.run([binary, "selection-features", path], capture_output=True, check=True)
+    feature = {"parts": json.loads(done.stdout)["parts"]}
+    start = START + warmup * 60_000
+    observed = {}
+    for review in (15, 60):
+        out = tmp_path / str(review)
+        job = plan_for(sources, out, feature)
+        job.update(start_ms=start, end_ms=start + HOUR, selection_review_minutes=review)
+        row = result(binary, job, out)
+        observed[review] = trades(out)
+        assert row["portfolio_selection"]["updates"] == 60 // review
+    first_rebalance = start + 15 * 60_000
+    assert [t for t in observed[15] if t["timestamp_ms"] < first_rebalance] == [
+        t for t in observed[60] if t["timestamp_ms"] < first_rebalance
+    ]
+    quick_buys = [t for t in observed[15] if t["source_id"] == b["id"] and t["side"] == "BUY"]
+    assert quick_buys and min(t["timestamp_ms"] for t in quick_buys) >= first_rebalance
+    assert all(t["source_id"] == a["id"] for t in observed[60])

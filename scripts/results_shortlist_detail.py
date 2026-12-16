@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from fractions import Fraction
-from functools import partial
 from statistics import mean, median
-from typing import Any, cast
+from typing import Any
 
 import altair as alt
 import pandas as pd  # type: ignore[import-untyped]
 import streamlit as st
 
+from scripts import results_charts as plots
 from scripts.results_shortlist_strategy import strategy_rules
 from scripts.results_viewer_data import BY_KEY, STATUS
 
@@ -166,19 +166,18 @@ def equity_points(
     return points
 
 
-def equity_chart(paths: dict[str, list[tuple[str, Fraction | None]]]) -> alt.Chart:
+def equity_chart(paths: dict[str, list[tuple[str, Fraction | None]]]) -> alt.LayerChart:
     chart_rows = [
-        {"month": month, "order": path_label, "point": index, "equity": float(value)}
+        {"month": month, "order": path_label, "point": index, "equity": value}
         for path_label, points in paths.items()
         for index, (month, value) in enumerate(points)
-        if value is not None
     ]
     months = list(dict.fromkeys(str(r["month"]) for r in chart_rows))
     # Keep every observation in the chart and tooltip; thin only the axis labels.
     ticks = list(dict.fromkeys([*months[:: max(1, (len(months) + 11) // 12)], *months[-1:]]))
     chart = (
         alt.Chart(pd.DataFrame(chart_rows))
-        .mark_line(point=True)
+        .mark_line(point=True, invalid="break-paths-show-domains")
         .encode(
             x=alt.X(
                 "month:O",
@@ -186,7 +185,7 @@ def equity_chart(paths: dict[str, list[tuple[str, Fraction | None]]]) -> alt.Cha
                 sort=months,
                 axis=alt.Axis(values=ticks, labelAngle=-35),
             ),
-            y=alt.Y("equity:Q", title="Изменение Equity, %"),
+            y=alt.Y("equity:Q", title="Изменение Equity, %", scale=alt.Scale(padding=14)),
             color=alt.Color("order:N", title="Порядок цен", sort=list(paths)),
             order="point:Q",
             tooltip=[
@@ -195,9 +194,8 @@ def equity_chart(paths: dict[str, list[tuple[str, Fraction | None]]]) -> alt.Cha
                 alt.Tooltip("equity:Q", title="Изменение Equity, %", format=".4f"),
             ],
         )
-        .properties(height=300)
     )
-    return cast(alt.Chart, chart)
+    return plots.interactive(chart, "month", "equity", series="order").properties(height=300)
 
 
 def show_equity(row: dict[str, Any], scope: str) -> None:
@@ -282,16 +280,16 @@ def show_detail(
     st.dataframe(frame, hide_index=True, width="stretch", key="shortlist_month_table")
     left, right = st.columns(2)
     for column, field in ((left, "return_pct"), (right, "closing_spent_pct")):
-        chart = (
-            partial(column.bar_chart, stack=False)
-            if months[0]["month"] == months[-1]["month"]
-            else column.line_chart
+        x, y, series = _label("month"), _label(field), _label("order")
+        chart = alt.Chart(frame[[x, y, series]]).encode(
+            x=alt.X(f"{x}:O", title="Месяц UTC"),
+            y=alt.Y(f"{y}:Q", stack=None, scale=alt.Scale(padding=14)),
+            color=alt.Color(f"{series}:N"),
         )
-        chart(
-            frame,
-            x=_label("month"),
-            y=_label(field),
-            color=_label("order"),
-            y_label=_label(field),
-            x_label="Месяц UTC",
-        )
+        if months[0]["month"] == months[-1]["month"]:
+            chart = chart.mark_bar().encode(xOffset=f"{series}:N")
+        else:
+            chart = chart.mark_line(point=True, invalid="break-paths-show-domains")
+        exact = [Fraction(m[field]) if m.get(field) is not None else None for m in months]
+        plot = plots.interactive(chart, x, y, series=series, exact=exact)
+        column.altair_chart(plot.properties(height=300), width="stretch")

@@ -4,7 +4,7 @@ bool profile_buy_permitted(const Pair& p, const Source& source) const {
     const bool first_cap = first_coin_tp_unlock && !p.coin_tp_observed && p.quantity.sign() != 0 &&
         (first_coin_tp_unlock_age_days == 0 ||
          p.entry_ms / minute_ms - source.first_ms / minute_ms < first_coin_tp_unlock_age_days * 1440);
-    return !p.additions_locked && !first_cap && (!limit_orders || !scope_is_exiting(source.venue_index));
+    return !p.additions_locked && !first_cap && (!limit_orders || !pair_exit_blocks_buy(p, source.venue_index));
 }
 void sync_profile_order(Pair& p, const Source& source) {
     balance_sync_order(p, source, profile_buy_permitted(p, source), !p.sell_deferred);
