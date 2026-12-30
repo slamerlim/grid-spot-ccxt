@@ -3,6 +3,7 @@
 // engine's unfunded cash model, synthetic OHLC path and long-double arithmetic.
 // It is isolated from the funded exact-money strategy and is never a live mode.
 #include "comparison.hpp"
+#include "instrument_policy.hpp"
 #include <cstdlib>
 #include <cstdio>
 #include <algorithm>
@@ -415,6 +416,9 @@ int run(const std::string& configuration) {
         const auto separator = symbol.find('/');
         if (separator == std::string::npos || separator == 0 || symbol.substr(separator + 1) != "USDT")
             throw std::runtime_error("USDT-only policy: comparison requires a BASE/USDT symbol");
+        const auto venue = c.value("exchange", c.value("venue", std::string()));
+        if (!instrument_exclusion(venue, symbol.substr(0, separator)).empty())
+            throw std::runtime_error("leveraged products are outside the spot trading universe");
         Progress progress;
         int64_t from = c.value("start_ts", int64_t(1));
         int64_t to = c.value("end_ts", std::numeric_limits<int64_t>::max());

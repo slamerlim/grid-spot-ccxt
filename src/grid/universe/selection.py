@@ -1,6 +1,5 @@
 """Deterministic cost/depth admission; no candles, predictions or cached balances."""
 
-import re
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
@@ -9,6 +8,7 @@ from grid.domain.model import Mode, Side, State
 from grid.domain.numbers import ONE, ZERO, DomainError, arithmetic, decimal
 from grid.domain.reducer import reserved
 from grid.exchange.models import ReadError
+from grid.instruments import instrument_exclusion
 from grid.universe.model import Facts, MarketKey, Membership, UniversePolicy
 
 
@@ -35,7 +35,7 @@ def evaluate(
         if (
             market.quote != "USDT"
             or market.quote != policy.quote
-            or re.search(r"(?:[235][LS]|BULL|BEAR|UP|DOWN)$", market.base)
+            or instrument_exclusion(key.venue, market.base)
         ):
             raise DomainError("quote_or_product_excluded")
         if state.mode in (Mode.PAUSED, Mode.HOLD, Mode.PORTFOLIO_EXIT, Mode.EXIT_BLOCKED):

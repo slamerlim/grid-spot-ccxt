@@ -1,5 +1,239 @@
 # Implementation review and remaining requirements
 
+The Python offline gateway now admits up to 256 commands with 256 total
+asynchronous slots and 64 per invented venue. At 10 ms per synthetic reply,
+126 BUYs complete in 48.63 ms versus 235.89 ms and 720 in 314.52 ms versus
+3,589.99 ms. The larger durable attempt delays the first send. A 512-command
+trial roughly doubled that delay for little additional throughput. Eight
+read-only workers reduce warm scheduled review time for 4,346 markets from
+397.47 to 293.16 ms. Financial ownership and persistence remain serial.
+The [runtime measurements and limits](LIVE_CORE.md#wider-offline-batches-and-parallel-valuation--2026-12-22)
+cover recovery, CPU use, storage variability and the offline-only boundary.
+
+The preceding normal-runtime pass reuses a freshly checked reserve across adjacent
+OPEN reports for the same allocation, shares working-order scans in checked
+funding, and folds venue totals into the global valuation once. Large valuation
+batches retain spawned worker subtotals. The binary encoder reuses its existing
+bounded cache directly for common dictionary text. Immediate-reply batch median
+falls from 62.15 to 54.90 ms, with 8 full reserve scans instead of 126. Warm
+1,000-position valuation falls from 17.24 to 15.81 ms. Mixed-flow wall time
+improves in the median with variable fsync waits and some slower fill stages.
+Paired financial results and journal work match. See
+[LIVE_CORE.md](LIVE_CORE.md#adjacent-open-reservation-and-shared-valuation-totals--2026-12-22).
+
+The preceding normal-runtime pass carries the exact quote reserve from each atomic
+OPEN report into its matching evaluation. Warm valuation workers return exact
+venue subtotals for large workloads and the binary encoder uses a direct key
+validation loop. The 126-order batch falls from 65.86 to 58.21 ms, 1,000-position
+valuation falls from 20.78 to 14.93 ms, and the 4,346-market normal flow falls from
+1.596 to 1.489 seconds. Four workers and eight produce similar valuation latency
+at the tested sizes. Financial state and durability match. See
+[LIVE_CORE.md](LIVE_CORE.md#open-batch-reservation-and-parallel-valuation-subtotals--2026-12-22).
+
+The preceding normal-runtime pass reuses the checked QUOTE reservation inside a
+transition, skips repeated portfolio scans after a zero-fill group has proved
+there are no positions or exits, and uses warm spawned workers for sufficiently
+large batches of fresh marks. The 126-order cycle falls from 86.43 to 65.31 ms
+with immediate replies. At 1,000 synthetic positions, valuation falls from
+39.91 to 19.22 ms. Wide ordinary ticks improve 15.5%, and the wide aggregate
+SELL acknowledgement stage takes 7.5% longer. Paired financial state, journal
+bytes and fsync counts match. See
+[LIVE_CORE.md](LIVE_CORE.md#reservation-reuse-and-parallel-portfolio-valuation--2026-12-22).
+
+The preceding normal-runtime pass uses up to four spawned processes for distinct
+scheduled ranking costs and groups the checks for orders that already hold
+transport slots. Median warm elapsed time on the 4,346-market workload falls from
+896 to 357 ms. The 126-order batch falls from 110 to 87 ms with immediate replies
+and from 303 to 279 ms with simulated 10 ms replies. The first wide review takes
+about 44 ms longer. Exact ranking, financial state, decisions and journal boundaries
+match. The remaining serial reservation and valuation work keeps order batches
+above the few-millisecond target. See
+[LIVE_CORE.md](LIVE_CORE.md#parallel-ranking-and-grouped-dispatch-checks--2026-12-22).
+
+The preceding normal-runtime pass removes two outer copies during actual fill/report
+application, recursive dictionary-string encoding dispatch and unused single-order
+gateway status construction. Detached validation, fill rollback, every commit and
+all financial checks remain. Repeated medians are mixed: the 40-market active flow
+uses 4.3% less CPU and serial dispatch 4.8% less, while the 4,346-market flow uses
+5.3% more CPU. Three additional wide-roster pairs pinned to the same CPU use 7.6%
+less CPU and 9.5% less elapsed time; that shared-core result does not erase the
+unrestricted regression. Zero-fill batches show no clear overall gain; a few-ms complete
+cycle remains unproven. All financial snapshots and normal/batch durability counts
+match; serial audit grows by the explicit receipt request. The combined suite
+passes 916 tests with no skips, plus one native execution contract; Ruff, formatting
+and strict mypy pass. No new cache, startup optimization or live activation was
+added. See [LIVE_CORE.md](LIVE_CORE.md#normal-runtime-fill-application-and-codec--2026-12-22)
+for results, regressions and retained evidence.
+
+The preceding normal-runtime pass removes redundant state copies during exclusive
+allocation evaluation and cancellation of unsent BUYs, centralizes fail-closed
+interruption handling and removes stat-comparison helper dispatch. Three alternating
+pairs show 24.5% less normal CPU with 4,346 markets and 39.1% less with all 40 markets
+active. Wide-roster tick elapsed time improves 33.42→22.01 ms; seven TP completions
+improve 685.39→361.38 ms. Some individual wide fill stages regress, and 126-order
+acknowledgements remain near 112 ms. All financial stages, journal growth and fsync
+counts match exactly. The combined suite passes 901 tests with no skips and clean
+Ruff/format/strict-mypy checks. A more complex funding-budget shortcut was rejected;
+remaining reservation, portfolio/status and serialization costs are explicit. See
+[LIVE_CORE.md](LIVE_CORE.md#normal-runtime-ownership-and-cancellation--2026-12-22).
+
+The preceding pass targets normal-runtime fill handling. One detached preflight
+candidate replaces redundant allocation copies before each fill and final report;
+all durable application and validation steps remain. Three alternating seven-venue
+pairs with eight fills per observation improve median CPU 216.7→199.7 ms and
+elapsed time 222.7→207.9 ms. Single-fill CPU improves slightly but elapsed time
+regresses 55.8→59.5 ms; both results are retained. Financial bytes, journal work
+and verified backup match exactly. The combined suite passes 895 tests with no
+skips; Ruff, formatting and strict mypy pass. A separate portfolio-loop shortcut
+was rejected after the all-active control regressed. Startup/history optimization
+is outside this pass. See
+[LIVE_CORE.md](LIVE_CORE.md#normal-runtime-fill-validation--2026-12-22).
+
+The preceding profiling pass removes numeric/codec helper overhead and
+unused history aggregate decoding. Five alternating 126-order pairs improve
+121.9→116.1 ms; the wide-roster pair improves 151.2→136.0 ms. Financial state,
+journal bytes and four fsyncs remain exact. Fresh recovery improves
+17.156→16.804 s and full-workload CPU falls 2.4%, while several full-run financial
+stages regress. Three shorter-history financial pairs improve median CPU 7.3%,
+with one slower pair, a baseline fsync outlier and worse inline-recovery GC;
+all samples remain recorded. The combined suite passed 891 tests without skips;
+Ruff, formatting and strict mypy passed. No native backend was added. Remaining
+normal-runtime cost is repeated bookkeeping, and a few-ms complete cycle remains
+unproven. The owner's next priority is normal runtime rather than startup.
+See [LIVE_CORE.md](LIVE_CORE.md#numeric-dispatch-binary-codec-and-history-expiry--2026-12-22).
+
+The preceding profiling pass removes repeated empty-market traversals within an
+exclusive OPEN acknowledgement group, unrelated allocation serialization, redundant
+unfilled reservation arithmetic and bulk history codec/aggregate work. A 126-order
+cycle over 4,346 known markets improves 720.8→142.9 ms in one pair; 4,339 of those
+markets wait for history. Five alternating seven-market pairs improve median
+130.8→119.9 ms. All retain exact financial state, journal byte counts and four
+fsyncs. Full history population improves 47.502→35.563 seconds, verified backup
+6.721→4.947 seconds, and fresh recovery 20.795→17.399 seconds. Full-workload CPU
+falls 21.1%; memory stays about 279 MiB and GC remains enabled. Transaction-local
+allocation references retain no financial answers and are cleared on every exit.
+Per-bar history overhead, setup/encoding regressions and remaining financial
+processing costs are recorded in
+[LIVE_CORE.md](LIVE_CORE.md#wide-universe-order-and-recovery-optimization--2026-12-22).
+The combined suite passed 876 tests without skips; Ruff, formatting and strict
+mypy passed. Financial/history/features and verified replay match the frozen
+baseline. These finite offline samples do not establish a few-ms complete cycle,
+sustained latency or authenticated live readiness.
+
+The preceding financial/GC follow-up removes redundant exact reservation arithmetic and
+rational equality dispatch, and stores rolling history in compact binary buffers.
+Five alternating 126-order pairs improve 174.0→141.1 ms with identical financial
+state, journal bytes and fsync counts. Fresh one-owner recovery uses 873.2→278.3 MiB;
+its longest observed generation-2 pause falls 359.9→60.9 ms. Exact history/features,
+financial replay and verified backups match. Small-history and earlier full-run CPU
+regressions remain documented; no GC settings changed and these finite synthetic
+measurements are not production latency guarantees. See
+[LIVE_CORE.md](LIVE_CORE.md#financial-processing-and-large-history-gc--2026-12-22).
+The combined suite passed 838 tests without skips; Ruff, formatting and isolated
+nonincremental strict mypy passed. The initial shared-cache type-check failure is
+retained alongside the passing invocation; no application change was needed.
+
+The preceding CPU/order audit removes redundant reducer copies only inside the
+existing atomic zero-fill acknowledgement group, plus repeated roster lookups
+and a redundant history-price conversion. Every report, reservation, portfolio
+decision and durable boundary remains in order. Repeated complete 126-order
+cycles improved from 222.9 to 153.7 ms, with identical financial snapshots,
+journal bytes and four fsyncs. Warm multiprocessing of the independent
+acknowledgement validator was 17.8–19.5% slower and was rejected. Full 4,346-market
+financial replay, verified backup and fresh recovery match exactly. Long GC
+pauses remain; a compact history representation was rejected for higher CPU
+and slower replay. Hardware counter changes are mixed and the complete-cycle
+few-ms target is not achieved. See the measurements and validation in
+[LIVE_CORE.md](LIVE_CORE.md#cpu-cache-and-order-cycle-audit--2026-12-22).
+The final combined suite passed 786 tests without skips; Ruff, formatting and
+strict mypy passed. The initial type-check source-path error and corrected
+invocation are both retained in the evidence.
+
+The preceding cache audit removes redundant numeric-cache dispatch and breaks
+recursive binary-codec reference cycles that retained temporary buffers until
+cyclic GC. Cache capacities, rolling representation, financial validation,
+ownership and fsync remain unchanged. The final combined run passed 771 tests
+with no skips, including exact C++ conformance and binary recovery/backup checks.
+Repeated 126-order batches improved by 13.1%/7.0% at two simulated delays, with
+identical financial snapshots, journal bytes and fsync counts. Full-history
+performance is still limited: the shared-host full run used 7.6% more CPU and
+its worst observed GC pause increased. Rejected cache layouts, all regressions,
+fresh-process recovery and source bindings are recorded in
+[LIVE_CORE.md](LIVE_CORE.md#cache-usage-and-retained-history-profile--2026-12-22).
+
+The preceding ownership recheck fixed gaps at dispatch and fsync
+boundaries: journal/lock replacement and inherited fork descriptors now refuse
+authority, while complete durable attempts remain available for reconciliation.
+Python numeric admission now agrees with C++ on ASCII digits. P12 source binding,
+current C++ conformance, independent fee-reserve boundaries and raw-binary
+backup/restore are rechecked in [LIVE_CORE.md](LIVE_CORE.md). An exact external-ID
+index removes per-report universe scans while retaining terminal ownership.
+Authenticated CCXT sending and actual-account recovery are still absent; these
+offline results do not establish a ready real trading service.
+That combined run passed 749 tests against a new immutable current-C++
+reference. Immutable rolling-aggregate reuse reduced fresh recovery memory by
+17.5% and recovery time by 10.5%. New ownership checks add measurable batch cost;
+all regressions are retained. A larger packed-span prototype was rejected after
+its worst GC pause increased. GC pauses and linear portfolio/status scans remain
+explicit performance limits in the same evidence record.
+
+The owner's 2026-12-22 decision moves live strategy/accounting into Python while
+retaining the C++ configuration and risk semantics as an offline reference.
+`src/grid/live/` and `gridctl live` provide a Python financial owner with the raw
+binary journal, independent venue funds, P12-family ranking/full-grid decisions,
+confirmed-fill aggregate SELL and independent scope exits. No shared library is
+needed. The same CCXT boundary and explicit synthetic sender are reused. This
+does not activate authenticated execution or migrate existing native/SQLite state.
+The amendment, actual conformance/storage checks, numerical differences and
+remaining operational gates are recorded at the top of [LIVE_CORE.md](LIVE_CORE.md).
+The subsequent Python re-audit fixes delayed review-frame selection, BUY spread
+validation at dispatch, stale binary lookup heads and backup publication checks.
+It also fixes the C++ simulator's narrowing of live currency units. Comparisons
+use an immutable reference snapshot because other research edits are concurrent.
+Actual process-exit recovery tests and a 4,346-market workload with rolling history
+and confirmed fills supplement the earlier fixtures. Full replay/startup costs,
+continuous supervision, authenticated transport and actual account recovery remain
+explicit limitations; local success does not authorize live activation.
+The subsequent bounded batch increment groups order attempts into one durable
+record, dispatches only explicit synthetic acknowledgements with per-venue async
+limits, and prepares verified binary history in spawned read-only workers. The
+sole financial writer retains risk, ownership and admission authority. New smoke
+tests cover process exit after a batch commit, cancellation, worker failure,
+source changes, stale results and exact replay; measured results and bounds are
+in [LIVE_CORE.md](LIVE_CORE.md). This does not enable private exchange operations.
+The next profiling pass removes duplicate zero-fill reducer work, groups eligible
+OPEN acknowledgements into one durable transaction, and reduces binary codec and
+history aggregation allocations. Matched order batches are 2.44–3.71× faster;
+the 4,346-market full journal replay falls from 51.947 to 24.465 seconds with
+identical financial state. Fills and cancellations retain their existing commit
+paths, full verification and fsync remain required, and source hashes still bind
+recovery. The latest measurements, failure tests and remaining startup/memory costs
+are recorded in [LIVE_CORE.md](LIVE_CORE.md).
+
+The owner's 2026-12-19 C++/raw-binary architecture amendment, selected P12 profile
+and subsequent native integration are in [LIVE_CORE.md](LIVE_CORE.md).
+The C++ owner now connects binary financial persistence, isolated venue funding,
+shared ranking/order policy and independent scope exits to confirmed-fill execution.
+The thin Python bridge exposes bounded official CCXT public collection and an
+explicit synthetic order sender. Local crash/recovery, financial, SDK and research
+regressions are recorded there, along with the seven-venue catalogue observation.
+Missing public rules/history remain waits; authenticated transport, actual venue
+acceptance, long-running retention/soak and live activation remain open. Earlier
+Python and SQLite evidence below describes the preserved implementation. The new
+bounded public validation was separately authorized; it did not reuse I8's hour.
+The subsequent offline audit in `LIVE_CORE.md` records corrected future-book,
+stale-rule dispatch and duplicate-terminal-SELL defects, receipt-bound backup
+verification and measured native CPU/persistence improvements. Earlier passing
+tests did not cover these defects. Shared primitives and local conformance tests
+do not establish full research/native coordinator equivalence or real trading
+readiness; the authenticated sender and actual account recovery remain unavailable.
+The second audit adds direct multi-venue research/native conformance and corrects
+scarce-cash admission order, retained scope-exit selection and durable fresh-seed
+reentry. It removes native state text parsing and repeated venue-wide scans,
+rejects future/unsafe observations, and makes backup verification establish file
+and publication synchronization before success. See the final tables and explicit
+report-extension comparison limits in `LIVE_CORE.md`.
+
 Reviewed 2026-11-05 against the four unchanged imported specifications and the
 current branch after base `fee2cdc39067623cd1955e72e928386634866fab`. This is a
 current implementation/evidence map, not an amendment to the PRD or acceptance

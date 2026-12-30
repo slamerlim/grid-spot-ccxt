@@ -11,10 +11,14 @@
 
 namespace grid {
 namespace {
-std::uint64_t little(std::span<const std::byte> bytes) {
-    std::uint64_t result = 0;
-    for (std::size_t index = 0; index < bytes.size(); ++index)
-        result |= static_cast<std::uint64_t>(std::to_integer<unsigned char>(bytes[index])) << (index * 8);
+template<class T> T little(const std::byte* bytes) {
+    T result = 0;
+    if constexpr (std::endian::native == std::endian::little) {
+        std::memcpy(&result, bytes, sizeof(T));
+    } else {
+        for (std::size_t index = 0; index < sizeof(T); ++index)
+            result |= static_cast<T>(std::to_integer<unsigned char>(bytes[index])) << (index * 8);
+    }
     return result;
 }
 bool same_identity(const struct stat& a, const struct stat& b) {
@@ -58,16 +62,16 @@ bool Float32Price::buy_crossed(const Rational& limit, bool strict) const {
 bool Float32Price::sell_crossed(const Rational& limit, bool strict) const {
     return strict ? exact() - rounding_radius() > limit : exact() >= limit;
 }
-Bar decode(std::span<const std::byte> raw) {
+CandleValues detail::decode_checked(std::span<const std::byte> raw) {
     if (raw.size() != record_bytes) throw Error("malformed_record_length");
-    const auto unsigned_timestamp = little(raw.first(8));
+    const auto unsigned_timestamp = little<std::uint64_t>(raw.data());
     if (unsigned_timestamp > static_cast<std::uint64_t>(max_timestamp_ms))
         throw Error("invalid_utc_minute");
     const auto timestamp = static_cast<std::int64_t>(unsigned_timestamp);
     if (timestamp <= 0 || timestamp % minute_ms != 0) throw Error("invalid_utc_minute");
-    Bar result {timestamp, {}, {}};
+    CandleValues result {timestamp, {}};
     for (std::size_t index = 0; index < result.prices.size(); ++index) {
-        const auto bits = static_cast<std::uint32_t>(little(raw.subspan(8 + index * 4, 4)));
+        const auto bits = little<std::uint32_t>(raw.data() + 8 + index * 4);
         if (((bits >> 23U) & 255U) == 255U) throw Error("nonfinite_price");
         if ((bits >> 31U) != 0 || bits == 0) throw Error("nonpositive_price");
         result.prices[index] = {bits};
@@ -80,6 +84,11 @@ Bar decode(std::span<const std::byte> raw) {
     const auto close = result.prices[3].bits;
     if (low > std::min(opened, close) || std::max(opened, close) > high)
         throw Error("impossible_ohlc");
+    return result;
+}
+Bar decode(std::span<const std::byte> raw) {
+    const auto values = decode_values(raw);
+    Bar result {values.timestamp, values.prices, {}};
     std::copy(raw.begin(), raw.end(), result.raw.begin());
     return result;
 }

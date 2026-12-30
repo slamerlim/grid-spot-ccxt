@@ -3,8 +3,10 @@
 #include "numeric.hpp"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -13,6 +15,7 @@
 #include <span>
 #include <string>
 #include <sys/stat.h>
+#include <type_traits>
 #include <vector>
 
 namespace grid {
@@ -33,6 +36,35 @@ struct Bar {
     std::array<Float32Price, 4> prices; // open, high, low, close
     std::array<std::byte, record_bytes> raw;
 };
+// Sweep readers already own the original bytes in a block buffer.
+struct CandleValues {
+    std::int64_t timestamp;
+    std::array<Float32Price, 4> prices;
+};
+namespace detail {
+[[nodiscard]] CandleValues decode_checked(std::span<const std::byte> raw);
+}
+[[nodiscard]] inline CandleValues decode_values(std::span<const std::byte> raw) {
+    if constexpr (std::endian::native == std::endian::little) {
+        static_assert(std::is_trivially_copyable_v<CandleValues> && sizeof(CandleValues) == record_bytes &&
+                      offsetof(CandleValues, timestamp) == 0 && offsetof(CandleValues, prices) == 8 &&
+                      sizeof(Float32Price) == 4);
+        if (raw.size() == record_bytes) {
+            CandleValues bar;
+            std::memcpy(&bar, raw.data(), sizeof(bar)); // unaligned archive buffers
+            const auto& [open, high, low, close] = bar.prices;
+            // Within the positive finite IEEE-754 range, unsigned bit order is
+            // price order. Bounding both endpoints also validates open and close.
+            if (bar.timestamp > 0 && bar.timestamp <= max_timestamp_ms && bar.timestamp % minute_ms == 0 &&
+                low.bits > 0 && high.bits < 0x7f800000U &&
+                low.bits <= open.bits && open.bits <= high.bits &&
+                low.bits <= close.bits && close.bits <= high.bits)
+                return bar;
+        }
+    }
+    // Keep portable decoding and the original precedence of error reasons.
+    return detail::decode_checked(raw);
+}
 [[nodiscard]] Bar decode(std::span<const std::byte> raw);
 
 struct Gap {

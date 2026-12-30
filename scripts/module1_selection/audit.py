@@ -12,19 +12,19 @@ import hashlib
 import json
 import math
 import os
-import re
 import stat
 import struct
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from grid.instruments import instrument_exclusion
+
 RECORD = struct.Struct("<qffff")
 MINUTE = 60_000
 DAY = 86_400_000
 VENUES = ("okx", "htx", "gate", "xt", "bingx", "kucoin", "bitfinex")
 ALIASES = {"huobi": "htx", "huobipro": "htx", "gateio": "gate"}
-LEVERAGED = re.compile(r"(?:[235][LS]|BULL|BEAR|UP|DOWN)$")
 MAX_TIMESTAMP = 253402300740000
 STATUS = "UNVERIFIED SOURCE / ASSUMPTION-BASED, NOT CERTIFIED HISTORICAL PERFORMANCE"
 
@@ -72,7 +72,7 @@ def inventory(root: Path, minimum_days: int) -> list[dict[str, Any]]:
             item.update(
                 venue=venue, canonical_venue=ALIASES.get(venue, venue), quote=quote, base=base
             )
-            if LEVERAGED.search(base):
+            if instrument_exclusion(venue, base):
                 errors.append("suspect_leveraged_name")
         if not stat.S_ISREG(info.st_mode):
             errors.append("not_regular_nonsymlink")

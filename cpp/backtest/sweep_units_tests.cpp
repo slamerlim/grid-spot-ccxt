@@ -47,6 +47,21 @@ void arithmetic() {
     check(minimum.sign() == -1 && above.sign() == 1 && Integer().sign() == 0, "native and big signs");
     check(Integer("-0") == Integer("+000") && Integer("-0").str() == "0", "zero is canonical");
     const auto square = above * above;
+    {
+        std::string output(33, 0);
+        minimum.write_signed_le(output.data(), 33);
+        check(output.substr(0, 15) == std::string(15, 0) &&
+              static_cast<unsigned char>(output[15]) == 128 &&
+              output.substr(16) == std::string(17, static_cast<char>(-1)), "signed int128 sign extension");
+        above.write_signed_le(output.data(), 33);
+        check(static_cast<unsigned char>(output[15]) == 128 && output.substr(16) == std::string(17, 0),
+              "positive wide integer zero extension");
+        (-square).write_signed_le(output.data(), 33);
+        check(output.substr(0, 31) == std::string(31, 0) &&
+              static_cast<unsigned char>(output[31]) == 192 && static_cast<unsigned char>(output[32]) == 255,
+              "negative wide integer two's complement");
+        rejects([&] { above.write_signed_le(output.data(), 16); }, "minute integer truncation");
+    }
     check(minimum.storage_bytes_estimate() == 0 && Integer().storage_bytes_estimate() == 0,
           "native integer adds no heap estimate");
     check(above.storage_bytes_estimate() >= 16 &&
@@ -122,6 +137,16 @@ void arithmetic() {
     rejects([] { (void)Scale(100000, 20000); }, "combined scale must enforce bit bound");
 }
 void scales() {
+    for (const auto& unit : {Scale(1, 2), Scale(154, 5), Scale(128, 120)}) {
+        for (const auto& limit : {Rational(0), Rational(1) / Rational(3), Rational("12.987"),
+                                  Rational("1e-24"), Rational("1e24")}) {
+            const auto whole = unit.encode(Rational(1));
+            for (const auto& n : {Integer(-1), Integer(0), whole - Integer(1), whole, whole + Integer(1)})
+                check(unit.at_most(n, limit) == (unit.decode(n) <= limit), "exact grid budget comparison");
+        }
+        const auto cap = unit.decode(Integer(19));
+        check(unit.at_most(Integer(19), cap) && !unit.at_most(Integer(20), cap), "one unit past cycle cap");
+    }
     const auto cents = Scale::for_value(Rational("0.01"));
     check(cents.twos() == 2 && cents.fives() == 2, "decimal denominator factorization");
     const auto eighth = Scale::for_value(Rational("0.125"));

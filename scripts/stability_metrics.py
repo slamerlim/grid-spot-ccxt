@@ -23,6 +23,7 @@ from scripts.results_accounting import DAY, METRICS, verified
 from scripts.results_viewer_jobs import _raw_frames
 from scripts.run_global_tp_release import EXPECTED, ORDERS, WINDOWS, summarize
 from scripts.run_stability import ADD_POLICIES, B_WIDTHS, ladder_design
+from scripts.shared_source_coverage import read_coverage
 from scripts.stability_archive import SCOPES, SOURCE_DAYS
 from scripts.tp_adaptive_panel import VENUES, monthly
 from scripts.tp_minute_report import coverage
@@ -37,7 +38,9 @@ def _f(raw: str) -> F:
 
 
 def _cover(n: int) -> Row:
-    full = coverage(SOURCE_DAYS)
+    full = read_coverage()
+    if full is None:
+        full = coverage(SOURCE_DAYS)
     return dict(
         months=full["months"][-n:],
         venues={k: v[-n:] for k, v in full["venues"].items()},
@@ -70,11 +73,21 @@ def _scientific_hash(plan: Row) -> str:
         "tmpfs_frame_staging_v1",
     }
     body = {k: v for k, v in plan.items() if k not in ignored}
-    feature = body["selection_features"].copy()
-    feature.pop("path", None)
+    for key in (
+        "selection_features",
+        "abn_features_v1",
+        "wick_features_v1",
+        "windows_features_v1",
+        "wick_density_v1",
+        "shadow_flags_v1",
+        "usdt_counts_v1",
+    ):
+        if key in body:
+            body[key] = {k: v for k, v in body[key].items() if k != "path"}
+    feature = body.get("selection_features", {})
     if "parts" in feature:
         feature["parts"] = [{k: v for k, v in p.items() if k != "path"} for p in feature["parts"]]
-    return _digest(dict(body, selection_features=feature))
+    return _digest(body)
 
 
 def _ohlc(bars: list[list[str]]) -> None:
@@ -378,9 +391,7 @@ def _row(
     )
 
 
-def collect(
-    folder: Path, months: int, order: str, delay: bool, policy: str | None = None
-) -> list[Row]:
+def collect(folder: Path, months: int, order: str, policy: str | None = None) -> list[Row]:
     """Reconcile each native book and its declared simultaneous portfolios."""
     require(months in (12, 24) and order in ORDERS, "invalid stability window")
     window = "annual" if months == 12 else "continuous"
@@ -394,6 +405,10 @@ def collect(
     count = len(B_WIDTHS) + 1 if width else 5 if adds else 12 if cycles else 8 if split else 6
     plan = run.read_json(folder / "plan.json")
     summary = run.read_json(engine / "summary.json")
+    # The retired flag is evidence only. The plan hash and each native frame
+    # must agree before we interpret a legacy fill tape.
+    delay = plan.get("delay_buy_1m_v1", False)
+    require(type(delay) is bool, "invalid archived BUY policy")
     single = plan.get("single_daily_v1") is True
     minute = plan.get("reprice_sell_on_new_minute_v1") is True
     require(not minute or single, "minute experiment requires independent books")
@@ -407,18 +422,16 @@ def collect(
         if minute:
             panel: ModuleType = current
             if independent:
-                from scripts import stability_independent
-                from scripts import stability_top_leaders as top_leaders
+                from scripts.stability_independent import resolve_panel
 
-                panel = stability_independent
-                if group in top_leaders.GROUPS:
-                    panel = top_leaders
-                    require(
-                        summary["selection_bar_minutes"] == 15
-                        and summary["selection_review_minutes"] == plan["selection_review_minutes"],
-                        "different annual leader cadence",
-                    )
-            panel.validate_plan(plan, group)
+                panel = resolve_panel(plan, group, folder.parent)
+                require(
+                    summary["selection_bar_minutes"] == (30 if group == "standard" else 15)
+                    and summary["selection_review_minutes"] == plan["selection_review_minutes"],
+                    "different independent TP cadence",
+                )
+            else:
+                panel.validate_plan(plan, group)
             expected = panel.configurations(group)
             require(
                 all(
@@ -455,7 +468,6 @@ def collect(
         require(
             not split
             and policy == "skip"
-            and delay
             and summary.get("single_daily_v1") is True
             and "joint_daily_v1" not in plan
             and "shared_joint_right_v1" not in plan
@@ -476,11 +488,10 @@ def collect(
         == summary["intraminute_order_v1"]
         == order.upper()
         and plan["execution_model"] == summary["execution_model"] == "limit_orders_v1"
-        and plan.get("delay_buy_1m_v1", False) is delay
         and plan.get("stale_zero_tp_v1", False) is folder.name.endswith("-zero")
         and summary.get("stale_zero_tp_v1") == plan.get("stale_zero_tp_v1")
         and plan.get("grid_buy_policy_v2") == policy
-        and (policy is None or (delay and policy in ("wait", "skip")))
+        and policy in (None, "wait", "skip")
         and plan.get("shared_joint_right_v1", False) is shared
         and plan.get("joint_daily_v1", [])
         == (
@@ -591,6 +602,14 @@ def collect(
                 and f.get("global_minimum_restart_v1", False) is restart,
                 "unbound global restart configuration",
             )
+        # Older independent builds emitted neither a plan override nor a frame
+        # policy. New builds explicitly bind the implicit global-only default.
+        implicit_portfolio = (
+            single
+            and cfg.get("independent_minute_tp_cycles_v1") is True
+            and "tp_freshness_v1" not in cfg
+            and f.get("tp_freshness_v1") == "portfolio"
+        )
         require(
             cfg["id"] == cid
             and cid not in books
@@ -598,8 +617,11 @@ def collect(
             and f["portfolio_selection"]["top_k"] == cfg["portfolio_selection_v1"]["top_k"]
             and f["portfolio_selection"].get("one_per_venue", False) is seats
             and f.get("max_additions_v1") == cfg.get("max_additions_v1")
+            and f.get("first_buy_only_v1") is cfg.get("first_buy_only_v1")
             and f.get("delay_buy_1m_v1", False) is delay
-            and f.get("tp_freshness_v1") == cfg.get("tp_freshness_v1") == mode
+            and (
+                implicit_portfolio or f.get("tp_freshness_v1") == cfg.get("tp_freshness_v1") == mode
+            )
             and f.get("stale_zero_tp_v1") == plan.get("stale_zero_tp_v1")
             and f.get("grid_buy_policy_v2") == policy,
             "unbound stability book",
@@ -689,11 +711,13 @@ def collect(
     if policy:
         for row in result:
             row["buy_policy"] = policy
-            row["id"] = row["id"].removesuffix("-delay") + "-" + policy
+            row["id"] = row["id"].rsplit("-", 1)[0] + "-" + policy
             if single:
                 cid = row["cids"][0]
                 row.update(id=cid, number=arms[cid].number)
                 if minute:
+                    if "tp_freshness_v1" in books[cid]["frame"]:
+                        row["freshness"] = books[cid]["frame"]["tp_freshness_v1"]
                     row.update(
                         parent=panel.BY_ID[cid].parent,
                         venue_release=plan["release_closed_pairs_on_venue_tp_v1"],

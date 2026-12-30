@@ -25,12 +25,21 @@ from scripts.tp_adaptive_panel import VENUES
 Row = dict[str, Any]
 
 
-def packet(folder: Path, out: Path, top: bool = False) -> list[Row]:
+def packet(
+    folder: Path, out: Path, top: bool = False, families: bool = False, rolling: bool = False
+) -> list[Row]:
+    from scripts import stability_families
     from scripts import stability_top_leaders as leaders
 
     expected = leaders.configurations if top else configurations
+    if families:
+        expected = stability_families.configurations
+    if rolling:
+        from scripts.stability_search import SearchPanel
+
+        expected = SearchPanel(folder.parent).configurations
     n, order, group = folder.name.split("-")
-    rows = collect(folder, int(n), order, True, "skip")
+    rows = collect(folder, int(n), order, "skip")
     require(
         [r["cids"] for r in rows] == [[c["id"]] for c in expected(group)],
         "wrong independent TP books",
@@ -139,7 +148,7 @@ def report(
         "## Параметры",
         "",
         "Глобальный TP 2%. В рейтинге используется фиксированный размер минимального лота. "
-        "После исполнения докупка возможна со следующей минуты, пройденные уровни пропускаются. "
+        "Лимитные докупки исполняются при строгом пересечении выставленного уровня. "
         "Снижение TP монеты при выходе из рейтинга указано в процентных пунктах.",
     ]
     _table(
@@ -347,33 +356,68 @@ def report(
     return "\n".join(lines) + "\n"
 
 
-def publish(root: Path, plans: dict[str, Row], parent: str, *, top: bool = False) -> None:
+def publish(
+    root: Path,
+    plans: dict[str, Row],
+    parent: str,
+    *,
+    top: bool = False,
+    families: bool = False,
+    iteration: int = 0,
+) -> None:
+    from scripts import stability_families
     from scripts import stability_top_leaders as leaders
     from scripts.stability_minute_stats import analyze_independent
 
-    arms = leaders.ARMS if top else ARMS
-    ids = leaders.BY_ID if top else BY_ID
+    arms: tuple[Any, ...] = leaders.ARMS if top else ARMS
+    ids: Row = leaders.BY_ID if top else BY_ID
+    if families:
+        require(not top, "multiple replay rosters")
+        arms, ids = stability_families.ARMS, stability_families.BY_ID
+    if iteration:
+        from scripts.stability_search import SearchPanel
+
+        search = SearchPanel(root)
+        arms, ids = search.ARMS, search.BY_ID
+        require(not (top or families) and arms[0].iteration == iteration, "wrong rolling iteration")
     count = 4 * len(arms)
     out = Path(tempfile.mkdtemp(prefix=".analysis-", dir=root))
     status(root, "AUDITING", checked=0, trajectories=count)
     details = []
     with ProcessPoolExecutor(max_workers=8) as pool:
-        jobs = [pool.submit(packet, root / name, out, top) for name in plans]
+        jobs = [
+            pool.submit(packet, root / name, out, top, families, bool(iteration)) for name in plans
+        ]
         for job in jobs:
             details.extend(job.result())
             status(root, "AUDITING", checked=len(details), trajectories=count)
     cases = [d["summary"] for d in details]
-    ranking = _rank(cases, minute=True, independent=True, top=top)
-    old = root.parent / ("stability-r12/verified" if top else "stability-r11/verified")
+    ranking = _rank(
+        cases,
+        minute=True,
+        independent=True,
+        top=top,
+        families=families,
+        rolling=arms if iteration else (),
+    )
+    previous_index = 13 if families else 12 if top else 11
+    previous_dir = (
+        f"stability-i{iteration - 1:02d}"
+        if iteration > 1
+        else "stability-r14"
+        if iteration
+        else f"stability-r{previous_index}"
+    )
+    old = root.parent / previous_dir / "verified"
     proof = run.read_json(verified(old / "verified.json", parent))
     previous = read_binary(old / "ranking.bin", proof["files"]["ranking.bin"])
-    effects = [] if top else matched(cases, previous["cases"])
+    effects = [] if top or families or iteration else matched(cases, previous["cases"])
     save_binary(out / "checks.bin", details)
     save_binary(out / "ranking.bin", dict(cases=cases, ranking=ranking, contrasts=effects))
     status(root, "ATTRIBUTION", verified_rows=len(cases))
     tasks: list[drivers.Job] = [
         (
-            "r13" if top else "r12",
+            f"i{iteration:02d}" if iteration else f"r{previous_index + 1}",
             root / name,
             [a.number for a in arms if a.group == name.split("-")[-1]],
             "",
@@ -391,7 +435,7 @@ def publish(root: Path, plans: dict[str, Row], parent: str, *, top: bool = False
             and all(F(c[k]) == F(d[k]) for k in ("rp", "peak", "peak_sum")),
             "unverified driver totals",
         )
-    require(not lookup, "missing R12 attribution")
+    require(not lookup, "missing scenario attribution")
     drivers._save(out, attribution, parent)
     status(root, "ANALYSIS", verified_rows=len(cases))
     rows = [
@@ -410,7 +454,15 @@ def publish(root: Path, plans: dict[str, Row], parent: str, *, top: bool = False
             )
         )
         row["wait_days"] = float(F(w)) if w is not None else None
-    if top:
+    if iteration:
+        from scripts.stability_search_report import analyze_search
+
+        text = analyze_search(root, out, rows, cases, ranking, parent)
+    elif families:
+        from scripts.stability_family_report import analyze
+
+        text = analyze(root, out, rows, cases, ranking, parent)
+    elif top:
         from scripts.stability_top_stats import analyze_top
 
         analyze_top(rows, root, out, parent)

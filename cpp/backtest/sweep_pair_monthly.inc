@@ -94,7 +94,9 @@ struct PairMonthState {
             durations[0] += static_cast<std::uint64_t>(end - allowed_since);
         }
         return {ordinal, profit, rp, m.pnl() - pnl_base, m.fees - fee_base, spent_peak, m.spent,
-            pair.quantity * pair.source->quantity_coefficient, m.value, pair.last_bits ? pair.last_ms : -1,
+            (pair.residue() ? pair.source->quantity_scale.encode(
+                pair.exact_quantity() + pair.units->remainder * pair.source->rules.amount_tick)
+                : pair.quantity * pair.source->quantity_coefficient), m.value, pair.last_bits ? pair.last_ms : -1,
             m.buys - buy_base, m.sells - sell_base, durations};
     }
 

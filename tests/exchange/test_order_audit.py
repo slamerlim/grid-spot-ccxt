@@ -13,7 +13,7 @@ from grid.config import VENUE_IDS
 from grid.domain.model import Side
 from grid.domain.numbers import DomainError
 from grid.exchange import order_audit as audit
-from grid.research.artifacts import digest
+from grid.research.artifacts import canonical, digest
 
 pytestmark = pytest.mark.usefixtures("async_sockets")
 
@@ -129,6 +129,84 @@ def test_capture_detaches_request_and_refuses_second_attempt() -> None:
     assert recorder.frame is not None and recorder.frame["params"]["price"] == "100"
     with pytest.raises(audit.TransportReached):
         asyncio.run(recorder.request("orders", ["private"], "POST", {}))
+
+
+def test_capture_preserves_canonical_byte_limit_and_key_normalization() -> None:
+    payload = {str(i): "界" * 256 for i in range(10)}
+    payload.update(more="界" * 128, tail="")
+    frame: dict[str, Any] = {
+        "path": "orders",
+        "api": ["private"],
+        "method": "POST",
+        "params": [payload],
+    }
+    payload["tail"] = "x" * (16384 - len(canonical(frame)))
+    assert len(canonical(frame)) == 16384 and len(payload["tail"]) < 256
+    recorder = audit.Recorder()
+    with pytest.raises(audit.Intercepted):
+        asyncio.run(recorder.request(**frame))
+    assert recorder.frame == json.loads(canonical(frame))
+    payload["tail"] += "x"
+    with pytest.raises(audit.TransportReached):
+        asyncio.run(audit.Recorder().request(**frame))
+
+    class Key(str):
+        def __str__(self) -> str:
+            return "normalized"
+
+    frame["params"] = {Key("key"): 1}
+    recorder = audit.Recorder()
+    with pytest.raises(audit.Intercepted):
+        asyncio.run(recorder.request(**frame))
+    assert recorder.frame is not None and recorder.frame["params"] == {"normalized": 1}
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), -float("inf")])
+def test_capture_rejects_nonfinite_primitives(number: float) -> None:
+    recorder = audit.Recorder()
+    with pytest.raises(ValueError):
+        asyncio.run(recorder.request("orders", ["private"], "POST", {"price": number}))
+    assert recorder.frame is None
+
+
+def test_by_id_requests_reuse_only_matching_instrument_and_preserve_precision() -> None:
+    async def run() -> None:
+        builder = audit.PaperBuilder("kucoin")
+        cmd = dict(
+            venue="kucoin",
+            symbol="BTC/USDT",
+            raw_id="BTC-USDT",
+            client_id="g" + "1" * 26,
+            order_type="limit",
+            side="buy",
+            amount="1",
+            price="100.01",
+            amount_tick="1",
+            price_tick="0.01",
+        )
+        try:
+            await builder.prepare(cmd)
+            client = builder._client
+            initial = client.market(cmd["symbol"])
+            for operation in ("order", "cancel"):
+                await builder.private(operation, cmd["symbol"], cmd["raw_id"], "123")
+                assert client.market(cmd["symbol"]) is initial
+                assert builder.recorder.frame is not None
+                assert builder.recorder.frame["params"] == {"symbol": "BTC-USDT", "orderId": "123"}
+            assert initial["precision"] == {"amount": "1", "price": "0.01"}
+            with pytest.raises(DomainError):
+                await builder.prepare(dict(cmd, price_tick="0.1"))
+            await builder.prepare(dict(cmd, price="101", price_tick="0.1"))
+            assert client.market(cmd["symbol"])["precision"]["price"] == "0.1"
+            await builder.private("order", cmd["symbol"], "NEW-USDT", "124")
+            changed = client.market(cmd["symbol"])
+            assert changed["id"] == "NEW-USDT" and changed["precision"]["price"] != "0.1"
+            await builder.private("cancel", "ETH/USDT", "NEW-USDT", "125")
+            assert client.market("ETH/USDT")["symbol"] == "ETH/USDT"
+        finally:
+            await builder.close()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("bad", [1.0, True, None, "NaN", "Infinity", "not-a-number", "1.01"])

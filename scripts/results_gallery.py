@@ -12,6 +12,7 @@ from bisect import bisect_right
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from fractions import Fraction
 from functools import cached_property
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Any
 
 import msgpack  # type: ignore[import-untyped]
 
+from scripts import minute_series
 from scripts import research_sweep as run
 from scripts.research_accounting_output import require
 from scripts.results_accounting import verified
@@ -45,6 +47,8 @@ GRAPH_FIELDS = (
 )
 MONEY_FIELDS = tuple(k for k in GRAPH_FIELDS if k not in ("buys", "sells"))
 DEFAULT = Path("/opt/grid-runs/results-viewer-ssh/catalog/current.json")
+DRAWDOWN_FILE = "drawdown.msgpack.zst"
+DRAWDOWN_FORMAT = "grid-equity-drawdown-v1"
 
 
 def chart_parts(directory: Path) -> list[Path]:
@@ -396,6 +400,28 @@ def display_row(value: sqlite3.Row) -> Row:
     return row
 
 
+def _comparison_data(card: Row) -> Row:
+    # Preserve exact rational strings, missing fields and the holding method.
+    stats = card["scopes"]["total"].get("stats", {})
+    fields = (
+        "monthly_rp_pct",
+        "monthly_rp_usdt",
+        "max_drawdown",
+        "spent_max",
+        "holding_days",
+        "holding_method",
+    )
+    return {k: stats[k] for k in fields if k in stats} | {"spent_events": "spent_events" in card}
+
+
+def _comparison_index(db: sqlite3.Connection) -> dict[int, bytes] | None:
+    if not db.execute(
+        "select 1 from sqlite_master where type='table' and name='comparison_v1'"
+    ).fetchone():
+        return None
+    return dict(db.execute("select card,data from comparison_v1"))
+
+
 class Gallery:
     def __init__(self, pointer: Path, *, edition: str | None = None):
         token = run.read_json(pointer)["edition"] if edition is None else edition
@@ -438,6 +464,47 @@ class Gallery:
         )
         return msgpack.unpackb(raw, raw=False)
 
+    @cached_property
+    def _drawdowns(self) -> Row:
+        path = self.directory.parents[1] / DRAWDOWN_FILE
+        if not path.exists():
+            return {}
+        doc = minute_series._index(path, DRAWDOWN_FORMAT)
+        cases = doc.get("cases")
+        if not isinstance(cases, dict):
+            raise ValueError("invalid drawdown publication")
+        return cases
+
+    def display_card(self, db: sqlite3.Connection, row: Row) -> Row:
+        """Overlay verified Equity extrema only on the freshly decoded display copy."""
+        card: Row = self.blob(db, row["card"])
+        correction = self._drawdowns.get(row["uid"])
+        if correction is None:
+            return card
+        source = db.execute("select sha from sources where study=?", (row["study"],)).fetchone()
+        if not source or not source[0] or correction["source"] != source[0]:
+            return card
+        require(
+            bool(card.get("trade_hash")) and correction["trade_hash"] == card["trade_hash"],
+            "drawdown trades differ from card",
+        )
+        first, last = map(date.fromisoformat, row["period"].split(" — "))
+        for scope, values in correction["scopes"].items():
+            amount, ms = values["max_drawdown"], values["drawdown_ms"]
+            require(scope in card["scopes"], "unknown drawdown scope")
+            group = card["scopes"][scope]
+            require(
+                isinstance(amount, str)
+                and Fraction(amount) >= Fraction(group["stats"]["max_drawdown"]) >= 0
+                and type(ms) is int
+                and ms % 60_000 in (0, 1000, 2000, 3000)
+                and first <= datetime.fromtimestamp(ms // 1000, UTC).date() <= last,
+                "invalid drawdown observation",
+            )
+            group["stats"]["max_drawdown"] = amount
+            group.setdefault("observations", {})["drawdown_ms"] = ms
+        return card
+
     def options(self, db: sqlite3.Connection, column: str) -> list[str]:
         require(column in {"study", "period", "price_order", "status"}, "unknown catalog column")
         return [r[0] for r in db.execute(f"select distinct {column} from cases order by 1")]
@@ -462,16 +529,22 @@ class Gallery:
         """Read each verified summary once per edition. Never unpack chart series here."""
         amounts: dict[str, Row] = {}
         with closing(self.connect()) as db:
+            index = _comparison_index(db)
             for record in db.execute("select * from cases order by card"):
                 r = dict(record)
-                card = self.blob(db, r["card"])
-                stats = card["scopes"]["total"].get("stats", {})
+                # The compact legacy index lacks the trade hash needed to bind a correction.
+                fixes = self._drawdowns.get(r["uid"], {}).get("scopes", {})
+                stats = (
+                    _comparison_data(self.display_card(db, r))
+                    if index is None or "total" in fixes
+                    else msgpack.unpackb(index[r["card"]], raw=False)
+                )
                 monthly = stats.get("monthly_rp_pct", r["rp"])
                 money = stats.get("monthly_rp_usdt", r.get("rp_usdt"))
                 drawdown = stats.get("max_drawdown")
                 duration = stats.get("holding_days")
                 amounts[r["uid"]] = dict(
-                    spent_events="spent_events" in card,
+                    spent_events=stats["spent_events"],
                     peer=counterpart(r),
                     period=r["period"],
                     pairs=r["pairs"],
@@ -536,10 +609,17 @@ class Gallery:
         self, db: sqlite3.Connection, search: str, filters: dict[str, str]
     ) -> tuple[str, list[str]]:
         clauses = []
-        args = []
+        args: list[str] = []
         if search:
-            clauses.append("instr(lower(c.cid),lower(?))>0")
-            args.append(search)
+            # Equivalent top-100 strategies share one card. Preserve lookup by
+            # every original configuration ID without adding duplicate rows.
+            clauses.append(
+                "(instr(lower(c.cid),lower(?))>0 or "
+                "(c.scenario like 'Топ-100% · также %' and "
+                "instr(lower(substr(c.scenario, instr(c.scenario,' · также ') + 9, "
+                "instr(c.scenario,'/') - instr(c.scenario,' · также ') - 9)),lower(?))>0))"
+            )
+            args.extend((search, search))
         for k, v in filters.items():
             if k == "has_spent_events" and v in ("yes", ""):
                 if v:
@@ -649,8 +729,11 @@ def _verified_frames(directory: Path, db: sqlite3.Connection) -> Iterator[tuple[
     require(next(cursor, None) is None, "truncated chart pack")
 
 
-def validate(directory: Path) -> Row:
-    db = sqlite3.connect((directory / "index.sqlite").as_uri() + "?mode=ro", uri=True)
+def validate(directory: Path, *, index_staging: bool = False) -> Row:
+    if index_staging:
+        require(not (directory / "manifest.json").exists(), "cannot reindex a published gallery")
+    mode = "rw" if index_staging else "ro"
+    db = sqlite3.connect((directory / "index.sqlite").as_uri() + f"?mode={mode}", uri=True)
     try:
         require(db.execute("pragma integrity_check").fetchone() == ("ok",), "damaged index")
         frames = 0
@@ -658,6 +741,7 @@ def validate(directory: Path) -> Row:
         money_calendars: dict[int, tuple[int, ...]] = {}
         timeline_cache: dict[tuple[int, ...], tuple[int, ...]] = {}
         cards: dict[int, int] = {}
+        summaries: dict[int, bytes] = {}
         tapes: dict[int, tuple[str, str, str, tuple[int, ...]]] = {}
         linked: dict[int, tuple[str, str]] = {}
         signals: dict[int, tuple[int, ...]] = {}
@@ -725,6 +809,7 @@ def validate(directory: Path) -> Row:
                                 "exact and displayed chart calendars differ",
                             )
                 cards[blob] = scopes["total"]["curve"]
+                summaries[blob] = msgpack.packb(_comparison_data(value), use_bin_type=True)
                 if "spent_events" in value:
                     cid, order, trades, months = tapes[value["spent_events"]]
                     require(
@@ -795,6 +880,18 @@ def validate(directory: Path) -> Row:
             == (0,),
             "missing card",
         )
+        # Reuse the publication verification pass. The home page then needs
+        # only the hashed SQLite index, even with many concurrent browser tabs.
+        if index_staging:
+            db.execute(
+                "create table if not exists comparison_v1"
+                "(card integer primary key,data blob not null)"
+            )
+            db.execute("delete from comparison_v1")
+            db.executemany("insert into comparison_v1 values(?,?)", summaries.items())
+            db.commit()
+        index = _comparison_index(db)
+        require(index is None or index == summaries, "comparison index differs from verified cards")
         return dict(
             status="VERIFIED",
             schema="grid-results-gallery-v1",

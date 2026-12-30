@@ -32,6 +32,7 @@ def test_application_limits_network_imports_and_has_no_exchange_writes() -> None
     """Guard this increment's scope; static inspection is not full effect analysis."""
     forbidden_modules = {
         "aiohttp",
+        "aiohttp_socks",
         "ccxt",
         "httpx",
         "requests",
@@ -57,6 +58,12 @@ def test_application_limits_network_imports_and_has_no_exchange_writes() -> None
         "popen",
         "system",
     }
+    # The two builders must agree exactly. Only KuCoin's HF route selector
+    # is permitted and no caller-supplied cancellation parameters can enter.
+    cancel_call = (
+        "client.cancel_order(external_id, symbol, {'hf': True} if self.venue == 'kucoin' else {})"
+    )
+    cancel_sources = []
     files = sorted((ROOT / "src/grid").rglob("*.py"))
     assert files
     for source in files:
@@ -68,6 +75,11 @@ def test_application_limits_network_imports_and_has_no_exchange_writes() -> None
             elif isinstance(node, ast.ImportFrom):
                 imports = [node.module or ""]
             for name in imports:
+                if (
+                    source == ROOT / "src/grid/native/connection.py"
+                    and name == "ccxt.async_support"
+                ):
+                    continue  # Public factory; order dispatch accepts only an invented account.
                 if source == ROOT / "src/grid/research/git_identity.py" and name == "subprocess":
                     continue  # Bounded local plumbing; isolated environment and denied transports.
                 if name == "subprocess" and source in {
@@ -78,7 +90,33 @@ def test_application_limits_network_imports_and_has_no_exchange_writes() -> None
                     continue  # Authorized offline C++ parity: explicit argv, no exchange transport.
                 if source == ROOT / "src/grid/operations/local.py" and name == "socket":
                     continue  # Same-user AF_UNIX only; runtime IPC tests reject IP sockets.
-                if source == ROOT / "src/grid/exchange/ccxt_transport.py" and name in {
+                if source == ROOT / "src/grid/exchange/public_routes.py" and name in {
+                    "aiohttp",
+                    "aiohttp_socks",
+                }:
+                    continue  # Public REST connector factory, never a private client.
+                if source == ROOT / "src/grid/exchange/account_auth.py" and name == "aiohttp":
+                    # Pin its only HTTP operation and both sessions below.
+                    continue
+                if (
+                    source == ROOT / "src/grid/exchange/spot.py"
+                    and name == "ccxt.base.precise"
+                    and isinstance(node, ast.ImportFrom)
+                    and [alias.name for alias in node.names] == ["Precise"]
+                ):
+                    continue  # Pure SDK arithmetic to verify a derived average.
+                if (
+                    source == ROOT / "src/grid/exchange/spot.py"
+                    and name == "ccxt.async_support.base.throttler"
+                    and isinstance(node, ast.ImportFrom)
+                    and [alias.name for alias in node.names] == ["Throttler"]
+                ):
+                    continue  # The Bitfinex idle-credit adapter reuses the SDK's local queue.
+                if source in {
+                    ROOT / "src/grid/exchange/ccxt_transport.py",
+                    ROOT / "src/grid/exchange/market_stream.py",
+                    ROOT / "src/grid/exchange/spot.py",  # Independently gated private REST.
+                } and name in {
                     "aiohttp",
                     "ccxt.pro",
                 }:
@@ -119,11 +157,85 @@ def test_application_limits_network_imports_and_has_no_exchange_writes() -> None
                     and node.args[1].value == "limit"
                     and not node.keywords
                 )
-                assert approved_sqlite or offline_audit or name not in forbidden_calls, (
+                if name == "cancel_order":
+                    cancel_sources.append(source.name)
+                # Only the offline, pre-signing SDK guard may build a cancellation.
+                guarded_cancel = (
+                    source == ROOT / "src/grid/exchange/order_audit.py"
+                    and name == "cancel_order"
+                    and ast.unparse(node) == cancel_call
+                    and any(
+                        isinstance(cls, ast.ClassDef)
+                        and cls.name == "PaperBuilder"
+                        and any(
+                            isinstance(fn, ast.AsyncFunctionDef)
+                            and fn.name == "private"
+                            and node in ast.walk(fn)
+                            for fn in cls.body
+                        )
+                        for cls in tree.body
+                    )
+                )
+                # The gated spot adapter may call only these exact SDK methods.
+                spot_replay = (
+                    source == ROOT / "src/grid/exchange/spot.py"
+                    and name in {"create_order", "cancel_order"}
+                    and ast.unparse(node)
+                    in {
+                        cancel_call,
+                        "client.create_order(symbol, 'limit', command['side'], command['amount'], "
+                        "command['price'], limit_params(client, command))",
+                    }
+                )
+                assert (
+                    spot_replay
+                    or approved_sqlite
+                    or offline_audit
+                    or guarded_cancel
+                    or name not in forbidden_calls
+                ), (
                     source.name,
                     node.lineno,
                     name,
                 )
+    assert sorted(cancel_sources) == ["order_audit.py", "spot.py"]
+
+
+def test_private_stream_http_is_limited_to_token_bootstrap() -> None:
+    source = ROOT / "src/grid/exchange/account_auth.py"
+    tree = ast.parse(source.read_text(), filename=str(source))
+    bootstrap = next(
+        fn for fn in tree.body if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "_bootstrap"
+    )
+    sessions = []
+    requests = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr == "ClientSession":
+            sessions.append(ast.unparse(node))
+        if node.func.attr in {
+            "request",
+            "post",
+            "put",
+            "patch",
+            "delete",
+            "ws_connect",
+            "sign",
+        } or (isinstance(node.func.value, ast.Name) and node.func.value.id in {"http", "session"}):
+            assert node in ast.walk(bootstrap)
+            requests.append(ast.unparse(node))
+    assert sorted(requests) == [
+        "client.sign(path, api, 'POST', {})",
+        "http.post(URL(request['url'], encoded=True), headers=request['headers'], "
+        "allow_redirects=False, ssl=True)",
+    ]
+    assert sorted(sessions) == [
+        "aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(), "
+        "connector=aiohttp.TCPConnector(force_close=True))",
+        "aiohttp.ClientSession(trust_env=False, cookie_jar=aiohttp.DummyCookieJar(), "
+        "trace_configs=[trace])",
+    ]
 
 
 def test_gitignore_excludes_private_state_and_keeps_reviewable_inputs() -> None:

@@ -13,7 +13,7 @@ void joint_slices(Configuration& b, const Configuration& c, const std::vector<st
             Integer high, low, drawdown;
             const auto emit = [&] {
                 if (first < 0) return;
-                auto frame = bar.candle_row(s, scale);
+                auto frame = bar.candle_row(s, scale, bar.bucket + bar.interval_ms);
                 frame["kind"] = "joint_slice_v1";
                 frame["scope"] = s ? names.at(s - 1) : "total";
                 frame["b"] = b.id; frame["c"] = c.id; frame["weight"] = weight;

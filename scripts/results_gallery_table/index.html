@@ -217,7 +217,12 @@ function render(args, disabled) {
     const row = document.createElement("tr");
     row.tabIndex = disabled ? -1 : 0;
     const open = () => {
-      if (!disabled) action({action: "open", uid: record.uid, view: args.view});
+      if (disabled) return;
+      // Open during the user gesture, using the viewer URL instead of the component iframe.
+      const url = new URL(window.parent.location.href);
+      url.search = new URLSearchParams({record: record.uid, units: args.units});
+      url.hash = "";
+      window.open(url.href, "_blank", "noopener,noreferrer");
     };
     row.addEventListener("click", open);
     row.addEventListener("keydown", event => {

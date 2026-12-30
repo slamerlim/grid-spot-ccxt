@@ -1,0 +1,25 @@
+{
+  "schema": "grid-python-runtime-v1",
+  "mode": "paper",
+  "live_enabled": false,
+  "profile_path": "live_profile_p12.json",
+  "venues": [
+    {"id": "okx", "account": "paper-okx", "allocated_usdt": "0"},
+    {"id": "htx", "account": "paper-htx", "allocated_usdt": "0"},
+    {"id": "gate", "account": "paper-gate", "allocated_usdt": "0"},
+    {"id": "xt", "account": "paper-xt", "allocated_usdt": "0"},
+    {"id": "bingx", "account": "paper-bingx", "allocated_usdt": "0"},
+    {"id": "kucoin", "account": "paper-kucoin", "allocated_usdt": "0"},
+    {"id": "bitfinex", "account": "paper-bitfinex", "allocated_usdt": "0"}
+  ],
+  "max_markets": 20000,
+  "max_active_allocations": 1000,
+  "max_pending_commands": 20000,
+  "max_quote_per_symbol": "10000",
+  "max_spread": "0.02",
+  "book_age_ms": 60000,
+  "rules_age_ms": 86400000,
+  "max_replacements": 1000,
+  "paper_buy_fee": {"currency": "QUOTE", "rate": "0.002", "increment": "0.00000001", "max_settlements": 64},
+  "paper_sell_fee": {"currency": "QUOTE", "rate": "0.002", "increment": "0.00000001", "max_settlements": 64}
+}

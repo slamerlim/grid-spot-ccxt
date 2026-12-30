@@ -12,6 +12,8 @@ WorkingDirectory=/opt/grid
 BindReadOnlyPaths=/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu:/opt/grid-tools/backtest-runtime
 Environment=PYTHONPATH=/opt/grid-tools/results-viewer/lib/python3.12/site-packages:/opt/grid:/opt/grid/src
 Environment=PYTHONDONTWRITEBYTECODE=1
+# Leave task slots for concurrent Streamlit tabs and the file watcher.
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_MAX_THREADS=2
 Environment=GRID_RESULTS_SHORTLIST=/opt/grid-runs/results-viewer-ssh/top10/monthly-target.bin
 Environment=GRID_RESULTS_SHORTLIST_SHA256=c2c893056eb1556d1dac64aa27cf89e7809974170a7ede79cf14aab7313da99b
 Environment=GRID_RESULTS_HISTORY=/opt/grid-runs/results-viewer-ssh/top10/continuous-history-v1.bin

@@ -72,7 +72,7 @@ def test_minute_and_simultaneous_purchases(tmp_path: Path) -> None:
         book.feed(hit, {SYMBOL: q}, OHLC)
 
 
-def test_buy_delay_does_not_let_another_addition_through() -> None:
+def test_archived_buy_delay_rejects_a_contradictory_tape() -> None:
     b = s._Book(DAY, set(), delay=True)
     b.feed(phase(0, 100, (True, 100, 100)), {}, OHLC)
     b.feed(phase(61000, 190, (True, 90, 90)), {}, OHLC)
@@ -80,8 +80,59 @@ def test_buy_delay_does_not_let_another_addition_through() -> None:
         b.feed(phase(62000, 270, (True, 80, 80)), {}, OHLC)
 
 
+@pytest.mark.parametrize(
+    ("at", "buy", "added", "price", "qty"),
+    [(0, True, False, 100, 1), (2000, True, True, 81, 2), (1000, False, False, 110, 2)],
+)
+def test_max_cost_applies_to_whole_limit_before_fees(
+    tmp_path: Path, at: int, buy: bool, added: bool, price: int, qty: int
+) -> None:
+    src = source(tmp_path)
+    src["rules"].update(min_cost="85", max_cost=str(price * qty))
+    s._observe(src, at, OHLC, buy, added, F(price), F(qty))
+    src["rules"]["max_cost"] = str(price * qty - F(1, 1000))
+    with pytest.raises(ValueError, match="exceeds max_cost"):
+        s._observe(src, at, OHLC, buy, added, F(price), F(qty))
+
+
+@pytest.mark.parametrize("bad", [None, "first", "omitted", "reserve", "invalid"])
+def test_prepost_skips_only_the_level_exceeding_the_order_cap(
+    tmp_path: Path, bad: str | None
+) -> None:
+    # One lot at 90 fits. At 81 the minimum is two lots, over the cap.
+    # Two lots at 72 fit. The legal grid therefore reserves 90 + 144.
+    src = source(tmp_path)
+    src["rules"].update(min_cost="85", max_cost="99" if bad == "first" else "150")
+    book = s._Book(DAY, set(), buy_policy="skip", prepost=True)
+    book.strategy = dict(step_pct="10", tp_pct="5", grid_depth_pct="30")
+    seed = phase(0, 100, (True, 100, 100))
+    seed["audit"] = [["seed", "100", "1", "1", 0, 0, -1, "0", "0", 0]]
+    if bad == "first":
+        with pytest.raises(ValueError, match="BUY exceeds max_cost"):
+            book.feed(seed, {SYMBOL: src}, OHLC)
+        return
+    book.feed(seed, {SYMBOL: src}, OHLC)
+    hit = phase(2000, 334, (True, 90, 90), (True, 72, 144))
+    hit["audit"] = [
+        ["grid", "70", "1", "1", 0, 0, 0, "100", "234", 2],
+        ["grid", "70", "1", "2", 0, 0, 0, "100", "144", 1],
+    ]
+    if bad is None:
+        book.feed(hit, {SYMBOL: src}, OHLC)
+        assert book.spent == 334 and book.placements == 2
+        return
+    if bad == "omitted":
+        hit["audit"][0][8:] = ["90", 1]
+    elif bad == "reserve":
+        hit["audit"][0][8] = "396"
+    else:
+        hit["fills"][1][2:] = ["81", "162"]
+    with pytest.raises(ValueError, match="missing funded BUY|quote reserve|BUY exceeds max_cost"):
+        book.feed(hit, {SYMBOL: src}, OHLC)
+
+
 def fresh_book(
-    tmp_path: Path, policy: str, *, holding: bool = False, sold: bool = False
+    tmp_path: Path, policy: str, *, holding: bool = False, sold: bool = False, archive: bool = True
 ) -> tuple[s._Book, s.Row]:
     q = source(tmp_path)
     # No minute at 120000. The third observation can only start at 180000.
@@ -91,7 +142,7 @@ def fresh_book(
         f.write(struct.pack("<qffff", 180000, 100, 102, 70, 90))
     q["records"] = 3
     q["rules"]["amount_tick"] = "1/2"
-    b = s._Book(DAY, set(), delay=True, buy_policy=policy)
+    b = s._Book(DAY, set(), delay=archive, buy_policy=policy)
     b.strategy = dict(
         step_pct="10",
         tp_pct="5",
@@ -161,7 +212,7 @@ def test_accepted_order_can_survive_departure_but_not_new_admission(tmp_path: Pa
         b.feed(hit, data, OHLC)
 
 
-def test_sell_does_not_unlock_same_minute_reentry_or_placement(tmp_path: Path) -> None:
+def test_archived_sell_does_not_unlock_same_minute_reentry_or_placement(tmp_path: Path) -> None:
     b, data = fresh_book(tmp_path, "wait", sold=True)
     sell = phase(1000, 0, (False, 105, -100))
     sell["audit"] = [["individual", "60", "1/2", "2", 0, 0, -1, "0"]]
@@ -671,3 +722,13 @@ def test_lower_buys_audit_same_minute(tmp_path: Path, change: str) -> None:
         hit["audit"][0][8:] = ["81", 1]
     with pytest.raises(ValueError):
         b.feed(hit, data, OHLC)
+
+
+@pytest.mark.parametrize("policy", ["wait", "skip"])
+def test_current_grid_audit_accepts_same_minute_buy(tmp_path: Path, policy: str) -> None:
+    book, data = fresh_book(tmp_path, policy, archive=False)
+    hit = phase(2000, 190, (True, 90, 90))
+    hit["audit"] = [["grid", "35", "1/2", "2", 0, 0, 0, "50"]]
+    book.feed(hit, data, OHLC)
+    assert book.placements == 1 and book.confirmed == 2
+    assert book.open[SYMBOL][:2] == (F(190), F(2))

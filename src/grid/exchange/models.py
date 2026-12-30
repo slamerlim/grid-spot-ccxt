@@ -7,9 +7,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from functools import lru_cache
 
 from grid.domain.market import Limits, Market, Precision, PrecisionMode
 from grid.domain.numbers import DomainError, decimal
+from grid.instruments import instrument_exclusion
+
+_TOKEN = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")
 
 
 class Failure(StrEnum):
@@ -38,13 +42,16 @@ class ReadError(Exception):
 
 
 def mapping(value: object) -> Mapping[str, object]:
-    if not isinstance(value, dict) or not all(isinstance(k, str) for k in value):
+    if not isinstance(value, dict):
         raise ReadError(Failure.MALFORMED)
+    for key in value:
+        if not isinstance(key, str):
+            raise ReadError(Failure.MALFORMED)
     return value
 
 
 def token(value: object) -> str:
-    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", value):
+    if not isinstance(value, str) or not _TOKEN.fullmatch(value):
         raise ReadError(Failure.MALFORMED)
     return value
 
@@ -61,8 +68,21 @@ def money(value: object, *, signed: bool = False, positive: bool = False) -> Dec
     return result
 
 
+# Keep the distinct quantities and prices of a 200-market, 18-level grid
+# through a repeat account read. Only validated scalar literals enter here.
+@lru_cache(maxsize=8192)
+def _optional_text(value: str, signed: bool) -> Decimal:
+    # Exact Decimal construction and range checks do not round to the
+    # caller's precision. Cache only a validated scalar and its sign policy.
+    return money(value, signed=signed)
+
+
 def optional_money(value: object, *, signed: bool = False) -> Decimal | None:
-    return None if value is None else money(value, signed=signed)
+    if value is None:
+        return None
+    if type(value) is str and len(value) <= 100 and type(signed) is bool:
+        return _optional_text(value, signed)
+    return money(value, signed=signed)
 
 
 def integer(value: object, minimum: int, maximum: int) -> int:
@@ -147,7 +167,7 @@ def map_market(
     base, quote, symbol = token(row.get("base")), token(row.get("quote")), token(row.get("symbol"))
     if symbol != f"{base}/{quote}" or base == quote:
         raise ReadError(Failure.MALFORMED)
-    if re.search(r"(?:[235][LS]|BULL|BEAR|UP|DOWN)$", base):
+    if instrument_exclusion(venue, base, row):
         # Deliberately conservative; false positives require product review.
         raise ReadError(Failure.POLICY)
     active = row.get("active")
@@ -179,8 +199,6 @@ def map_market(
     if venue == "gate" and any(info.get(key) is not None for key in ("up_rate", "down_rate")):
         extra_constraints += ("gate_two_minute_trade_average_required",)
     if venue == "htx":
-        if "etp" in str(info.get("tags", "")).lower() or info.get("underlying"):
-            raise ReadError(Failure.POLICY)
         # CCXT's generic amount limits use the old non-side-specific fields.
         # Preserve explicitly supplied LIMIT buy/sell constraints independently.
         minimum = info.get("limit-order-min-order-amt", amounts.minimum)
@@ -339,6 +357,7 @@ def map_book(
     received_ns: int,
     *,
     source_timestamp: bool = True,
+    sort_levels: bool = False,
 ) -> BookObservation:
     row = mapping(raw)
     if row.get("symbol") != market.symbol:
@@ -354,9 +373,14 @@ def map_book(
             if not isinstance(level, list) or not 2 <= len(level) <= 4:
                 raise ReadError(Failure.MALFORMED)
             parsed.append((money(level[0], positive=True), money(level[1], positive=True)))
-        prices = [p for p, _ in parsed]
-        if len(set(prices)) != len(prices) or prices != sorted(prices, reverse=key == "bids"):
-            raise ReadError(Failure.MALFORMED)
+        if sort_levels:
+            # CCXT string-mode depth can arrive lexically ordered. Sort the
+            # already validated numeric levels, without parsing each price twice.
+            parsed.sort(reverse=key == "bids")
+        for i in range(1, len(parsed)):
+            previous, current = parsed[i - 1][0], parsed[i][0]
+            if previous <= current if key == "bids" else previous >= current:
+                raise ReadError(Failure.MALFORMED)
         sides.append(tuple(parsed))
     if sides[0][0][0] >= sides[1][0][0]:
         raise ReadError(Failure.MALFORMED)

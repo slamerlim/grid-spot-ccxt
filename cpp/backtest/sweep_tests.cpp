@@ -1,4 +1,6 @@
 #include "sweep.hpp"
+#include "sweep_mr_policy.hpp"
+#include "sweep_split_buy_tests.inc"
 #include "history.hpp"
 #include "vendor/json.hpp"
 #include <algorithm>
@@ -14,7 +16,380 @@
 
 namespace {
 void check(bool condition, const char* message) { if (!condition) throw grid::Error(message); }
+void listing_study_scales() {
+    using grid::sweep::ListingScale;
+    using Policy = grid::sweep::ListingStudy;
+    ListingScale scale;
+    for (unsigned n = 0; n < 100; ++n) scale.add(1);
+    for (unsigned n = 2; n <= 7; ++n) scale.add(n);
+    scale.add(500);
+    scale.finish();
+    for (auto cap : {3U, 5U, 7U, 9U}) {
+        Policy policy{cap, Policy::Base, true, true};
+        for (unsigned p = 1; p <= 7; ++p)
+            check(scale.at(p).step(policy) == cap - std::min(cap - 3U, p - 1U),
+                  "smoothed ladder skipped a step in a highly tied distribution");
+        check(scale.at(500).step(policy) == 3, "largest tradable topology missed BUY floor");
+    }
+    const Policy raw{9,Policy::RawQ,false,false};
+    check(scale.at(2).step(raw) == 3 && scale.at(2).less == 100 && scale.at(2).greater == 6,
+          "raw control includes ties or smoothing");
+    ListingScale sparse;
+    sparse.add(1); sparse.add(1); sparse.add(10); sparse.finish();
+    check(sparse.at(10).step(Policy{9}) == 3, "smoothing counted buckets instead of paths");
+    ListingScale tied;
+    tied.add(2); tied.add(2); tied.finish();
+    check(tied.at(2).step(raw) == 9, "entire universe tied");
+    ListingScale spread;
+    spread.add(1); spread.add(20); spread.add(500); spread.finish();
+    for (const auto cap : {30U, 50U}) {
+        const unsigned width = cap == 30 ? 5U : 10U;
+        const Policy wide{cap, Policy::Base, false, true};
+        for (unsigned p = 1; p <= 7; ++p)
+            check(scale.at(p).step(wide) == cap - std::min(cap - width, (p - 1) * width),
+                  "wide step narrowed by more than one band per additional listing");
+        check(tied.at(2).step(wide) == cap && sparse.at(10).step(wide) == width &&
+              spread.at(20).step(wide) == (cap == 30 ? 15U : 30U) && spread.at(500).step(wide) == width,
+              "wide percentile rounding, ties or sparse EQB counts");
+        for (unsigned s = 0; s <= 51; ++s)
+            check(wide.accepts_step(s) == (s != 0 && s <= cap && s % width == 0),
+                  "wide checkpoint accepted a step outside the configured ladder");
+    }
+    check(Policy::score(Policy::RawQ, 2, 2, 500) == 1000 &&
+          Policy::score(Policy::SqrtU, 2, 4, 500) == 4, "capped or mixed listing sources");
+}
+void mr_spacing_paths() {
+    grid::sweep::MrPolicy policy;
+    check(policy.cycle_step(1, false) == 0, "ordinary grids still use configured factors");
+    policy.spacing = "wide";
+    check(policy.cycle_step(1, false) == 50 && policy.cycle_step(9, false) == 10, "wide endpoints");
+    policy.spacing = "medium";
+    for (unsigned p = 1; p <= 10; ++p)
+        check(policy.cycle_step(p, false) == (p < 6 ? 9U-p : 3U), "medium listing step");
+    policy.spacing = "narrow";
+    check(policy.cycle_step(1, false) == 4 && policy.cycle_step(2, false) == 3, "narrow endpoints");
+    policy.spacing = "wick";
+    check(policy.cycle_step(1, false) == 3 && policy.cycle_step(8, true) == 4, "wick only");
+    policy.spacing = "narrow_wick";
+    check(policy.cycle_step(1, false) == 4 && policy.cycle_step(5, true) == 4, "narrow or wick");
+    policy.spacing = "medium_wick";
+    check(policy.cycle_step(5, false) == 4 && policy.cycle_step(5, true) == 8, "medium or wick");
+    policy.wick_signal = "down";
+    check(policy.wick_detected(3) && !policy.wick_detected(2), "directional wick");
+    policy.wick_signal = "either";
+    check(policy.wick_detected(1) && policy.wick_detected(2) && !policy.wick_detected(0), "either wick");
+}
 using J = nlohmann::json;
+void mr_fixed_sell_paths() {
+    const auto base = J::parse(R"({
+      "portfolio_selection_v1":{"score":"protected","weight":"fixed","one_per_venue":true,"top_k":220},
+      "mr_v1":{"cap_reentry":true,"carry_gaps":true,"confirm_minutes":15,"local_tp":"fixed",
+        "lower_entry":true,"spacing":"narrow","sigma_days":7,"trail_minimum":true,"trail_minutes":5,
+        "wick_days":30,"wick_minimum":true,"wick_rank":true,"wick_signal":"either"}})");
+    const auto parse = [](J row) {
+        grid::sweep::MrPolicy p, restored;
+        p.parse(row);
+        row["mr_v1"] = p.fields();
+        restored.parse(row);
+        check(p.fixed_reentry() && p.local_tp == "fixed" && restored.fields() == p.fields(),
+              "fixed local SELL must survive the policy round trip");
+        return p;
+    };
+    const auto reject = [](J row, const J& delta) {
+        row.merge_patch(delta);
+        try { grid::sweep::MrPolicy p; p.parse(row); } catch (const grid::Error&) { return; }
+        throw grid::Error("accepted invalid fixed SELL comparison: " + delta.dump());
+    };
+    auto listing = base;
+    listing["mr_v1"] = J::parse(R"({
+        "cap_reentry":true,"carry_gaps":true,"confirm_minutes":15,"local_tp":"fixed",
+        "lower_entry":true,"spacing":"narrow9","sigma_days":90,"trail_minimum":true,
+        "trail_minutes":5,"lift_open_grid":true})");
+    for (const auto cap : {30U, 50U}) for (const auto source : {"usdt", "eqb"})
+        for (const auto rating : {"base", "sqrt_eqb", "eqb"}) {
+            auto& study = listing["mr_v1"]["listing_study_v1"];
+            study = {{"ceiling",cap},{"smooth",true},{"source",source},{"rating",rating}};
+            grid::sweep::MrPolicy policy;
+            policy.parse(listing);
+            check(policy.adaptive() && policy.wide() && policy.listing_ceiling() == cap &&
+                  policy.fixed_reentry() && policy.lift_open_grid && policy.study.fields() == study,
+                  "wide listing BUY must retain fixed SELL with confirmed reentry");
+        }
+    reject(listing, {{"mr_v1", {{"local_tp", "step"}}}});
+    reject(listing, {{"mr_v1", {{"listing_study_v1", {{"ceiling", 40U}}}}}});
+    reject(listing, {{"mr_v1", {{"listing_study_v1", {{"smooth", false}}}}}});
+    // The retired flag must not change the effective policy or its receipt.
+    const auto legacy = parse(base).fields();
+    auto compatible = base;
+    compatible["mr_v1"]["wick_minimum"] = false;
+    check(parse(compatible).fields() == legacy, "false wick flag changed fixed SELL");
+    compatible["mr_v1"].erase("wick_minimum");
+    check(parse(compatible).fields() == legacy && !legacy.contains("wick_minimum"),
+          "retired wick flag in fixed SELL receipt");
+    for (const bool half : {false, true}) {
+        auto row = base;
+        if (half) row.merge_patch(J::parse(R"({"portfolio_selection_v1":{"one_per_venue":null},
+                                              "mr_v1":{"venue_half":true,"review_minutes":60}})"));
+        for (const bool longer : {false, true}) {
+            auto& arm = row.at("mr_v1");
+            if (longer) arm.update({{"sigma_days", 90U}, {"wick_days", 60U}});
+            const auto narrow = parse(row);
+            check(!narrow.venue_step_rank() && narrow.cycle_step(1, false) == 4 &&
+                  narrow.cycle_step(2, true) == 3, "listing control must ignore rank");
+            auto ranked = row;
+            auto& step = ranked["mr_v1"];
+            step.update({{"spacing", "ranked"}, {"max_step_pct", 10U}});
+            if (half && longer) {
+                reject(ranked, J::object());
+                continue;
+            }
+            if (!longer) {
+                reject(ranked, {{"mr_v1", {{"wick_signal", "up"}}}});
+                reject(ranked, {{"mr_v1", {{"local_tp", "step"}}}});
+            }
+            for (const auto ceiling : {4U, 5U, 7U, 10U, 20U, 30U, 50U}) {
+                if (!longer && ceiling > 10) continue;
+                step["max_step_pct"] = ceiling;
+                const auto mr = parse(ranked);
+                check(mr.venue_step_rank() == half && mr.cycle_step(7, true, 1, 1) == 3 &&
+                      mr.cycle_step(1, false, 1, 1) == 3 + (ceiling - 2) / 2 &&
+                      mr.cycle_step(1, false, 3, 3) == ceiling &&
+                      mr.cycle_step(4, true, 2, 3) == 3 + (ceiling - 2) / 2,
+                      "rank scope, singleton, rounding or ceiling changed");
+            }
+            if (longer) {
+                step["wick_signal"] = "up";
+                check(parse(ranked).wick_signal == "up", "upper-wick fixed SELL rejected");
+            }
+        }
+    }
+    for (const auto& invalid : J::parse(R"([
+        {"local_tp":null}, {"wick_rank":false}, {"wick_minimum":1}, {"carry_gaps":false},
+        {"wick_days":7}, {"sigma_days":90}, {"review_minutes":60}, {"confirm_minutes":0},
+        {"buy_open_close_only":true}, {"sell_open_close_only":true}, {"venue_mean":true}
+    ])")) reject(base, {{"mr_v1", invalid}});
+    reject(base, J::parse(R"({"portfolio_selection_v1":{"one_per_venue":null}})"));
+}
+void mr_window_paths() {
+    const J wide = {{"lower_entry", true}, {"trail_minimum", true}, {"trail_minutes", 5U},
+                    {"wick_signal", "either"}, {"wick_rank", true}, {"spacing", "wide"}};
+    const auto parse = [](const J& policy) {
+        grid::sweep::MrPolicy parsed;
+        parsed.parse({{"mr_v1", policy}, {"portfolio_selection_v1", {{"score", "protected"}, {"weight", "fixed"}}}});
+        return parsed;
+    };
+    const auto legacy = parse(wide).fields();
+    check(!legacy.contains("wick_days") && !legacy.contains("sigma_days"), "legacy MR receipt unchanged");
+    for (bool rank : {false, true}) for (bool widen : {false, true}) {
+        auto config = J::parse(R"({"portfolio_selection_v1":{"score":"protected","weight":"fixed","one_per_venue":true},
+          "mr_v1":{"cap_reentry":true,"carry_gaps":true,"confirm_minutes":15,"local_tp":"step",
+          "lower_entry":true,"sigma_days":90,"trail_minimum":true,"trail_minutes":5,"wick_days":60,
+          "wick_minimum":true,"wick_signal":"either"}})");
+        auto& arm = config["mr_v1"];
+        arm["spacing"] = widen ? "narrow_wick" : "narrow";
+        arm["wick_rank"] = rank;
+        grid::sweep::MrPolicy p;
+        p.parse(config);
+        check(p.wick_rank == rank && p.uses_wick_step() == widen && p.cycle_step(1, false) == 4 &&
+              p.cycle_step(2, false) == 3 && p.cycle_step(2, true) == (widen ? 4U : 3U) &&
+              p.wick_detected(0, 8) && !p.wick_detected(3, 4), "independent W60 step and score");
+        arm = p.fields();
+        grid::sweep::MrPolicy restored;
+        restored.parse(config);
+        check(restored.fields() == arm, "W60 policy round trip");
+        if (rank && !widen) {
+            arm["spacing"] = "ranked";
+            arm["wick_signal"] = "up";
+            arm["max_step_pct"] = 50U;
+            grid::sweep::MrPolicy ranked;
+            ranked.parse(config);
+            check(ranked.fields() == arm, "ranked policy round trip");
+            std::array<bool, 51> seen{};
+            for (unsigned paths = 1; paths <= 7; ++paths) for (unsigned r = 1; r <= 220; ++r) {
+                const auto step = ranked.cycle_step(paths, false, r, 220);
+                check(step >= 3 && step <= 50 && step >= ranked.cycle_step(paths + 1, false, r, 220) &&
+                      (r == 1 || step >= ranked.cycle_step(paths, false, r - 1, 220)), "ranked monotonicity");
+                seen.at(step) = true;
+            }
+            for (unsigned n = 3; n <= 50; ++n) {
+                check(seen[n] && grid::sweep::grid_product_index(n, 5) == (n <= 10 ? n*2-1 : 9+n),
+                      "integer step missing or cache overlap");
+                if (n > 10) check(grid::sweep::wide_grid_factors(n).at(1) == grid::Rational(100-n)/grid::Rational(100),
+                                  "wrong first buy");
+            }
+            for (const auto& invalid : J::parse("[null, 3, 10.5, 51, 4294967346]")) {
+                arm["max_step_pct"] = invalid;
+                bool failed = false;
+                try { grid::sweep::MrPolicy bad; bad.parse(config); } catch (const grid::Error&) { failed = true; }
+                check(failed, "invalid ranked cap admitted");
+            }
+        }
+    }
+    for (const auto* spacing : {"narrow", "narrow5", "narrow6"}) {
+        for (const auto* local : {"step", "recover"}) {
+            auto row = wide;
+            row.update({{"spacing", spacing}, {"local_tp", local}, {"wick_days", 30U}, {"sigma_days", 7U}});
+            check(!parse(row).fields().contains("cap_reentry"), "uncapped control changed");
+            row["cap_reentry"] = true;
+            const auto capped = parse(row);
+            check(capped.cap_reentry && parse(capped.fields()).fields() == capped.fields(),
+                  "missing aggregate reentry rule in receipt");
+            for (const auto* score : {"abn10", "abn_eqb"}) {
+                auto candidate = row;
+                candidate["score"] = score;
+                if (row.at("spacing") == "narrow" && row.at("local_tp") == "step") {
+                    auto expected = capped.fields();
+                    expected["score"] = score;
+                    check(parse(candidate).fields() == expected && parse(expected).fields() == expected,
+                          "ABN changed the capped step profile");
+                    continue;
+                }
+                try { parse(candidate); } catch (const grid::Error&) { continue; }
+                throw grid::Error("accepted ABN outside narrow step reentry");
+            }
+            for (const auto& delta : J::parse(R"([
+                {"cap_reentry":1}, {"cap_reentry":false}, {"spacing":"wide"}, {"local_tp":"fixed"},
+                {"score":"abn10","wick_days":7}, {"wick_rank":false}, {"wick_days":null,"sigma_days":null}
+            ])")) {
+                auto bad = row;
+                bad.merge_patch(delta);
+                try { parse(bad); } catch (const grid::Error&) { continue; }
+                throw grid::Error("accepted invalid aggregate reentry comparison: " + delta.dump());
+            }
+        }
+    }
+    for (const auto top : {15U, 20U, 25U, 30U}) for (const bool single : {true, false}) {
+        const std::string name = (single ? "single" : "ramp") + std::to_string(top);
+        auto policy = wide;
+        policy.update({{"spacing", name}, {"sigma_days", 7U}});
+        for (const auto days : {7U, 30U}) {
+            policy["wick_days"] = days;
+            const auto mr = parse(policy);
+            check(!mr.wide() && mr.broader_ceiling() == top && mr.wick_rank &&
+                  parse(mr.fields()).fields() == mr.fields(), "broader profile receipt changed");
+            for (auto p : {1U, 2U, 3U, 4U, 5U, 6U, 7U, 9U, 10000U}) {
+                const auto expected = single ? (p == 1 ? top : 3U) : top - std::min(top - 3, 5 * (p - 1));
+                const auto step = mr.cycle_step(p, false);
+                check(step == expected && mr.cycle_step(p, true) == expected, "wrong broader listing step");
+                const auto key = grid::sweep::grid_product_index(step, 5);
+                check(key == (step <= 10 ? step * 2 - 1 : step + 9) &&
+                      key < grid::sweep::grid_product_count, "incorrect broader ladder cache slot");
+                if (step > 10) {
+                    const auto levels = grid::sweep::wide_grid_factors(step);
+                    check(levels.at(1) == grid::Rational(100 - step) / grid::Rational(100) &&
+                          levels.back() < grid::Rational("0.4"), "incorrect wider grid depth or first BUY");
+                }
+            }
+        }
+        for (const auto& delta : J::parse(R"([
+            {"wick_days":14}, {"wick_days":90}, {"sigma_days":30}, {"sigma_days":null,"wick_days":null},
+            {"wick_rank":false}, {"wick_signal":"down"}, {"local_tp":"half"}, {"venue_mean":true},
+            {"score":"abn10"}, {"spacing":"single10"}, {"spacing":"ramp35"}, {"spacing":"single015"}
+        ])")) {
+            auto bad = policy;
+            bad.merge_patch(delta);
+            try { parse(bad); } catch (const grid::Error&) { continue; }
+            throw grid::Error("accepted unsupported single/ramp configuration: " + delta.dump());
+        }
+    }
+    for (const auto& [spacing, top] : std::array<std::pair<const char*, unsigned>, 7>{
+             {{"narrow", 4U}, {"narrow5", 5U}, {"narrow6", 6U}, {"narrow7", 7U},
+              {"medium", 8U}, {"narrow9", 9U}, {"narrow10", 10U}}}) {
+        auto policy = wide;
+        policy["spacing"] = spacing;
+        if (top != 4U && top != 8U) {
+            bool refused = false;
+            try { parse(policy); } catch (const grid::Error&) { refused = true; }
+            check(refused, "new narrow profiles need explicit windows");
+        }
+        policy["sigma_days"] = 30U;
+        policy["wick_days"] = 90U;
+        const auto mr = parse(policy);
+        check(mr.fields()["spacing"] == spacing, "missing narrow profile in receipt");
+        for (auto p : {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10000U}) {
+            const auto expected = top - std::min(top - 3U, p - 1);
+            check(mr.cycle_step(p, false) == expected && mr.cycle_step(p, true) == expected,
+                  "narrow profile must depend on listing count only");
+        }
+    }
+    std::size_t slot = 0;
+    for (auto sigma : {7U, 30U, 90U}) for (auto wick : {7U, 14U, 30U, 60U, 90U, 180U}) {
+        auto policy = wide;
+        policy["sigma_days"] = sigma;
+        policy["wick_days"] = wick;
+        const auto mr = parse(policy);
+        auto expected = legacy;
+        expected["sigma_days"] = sigma;
+        expected["wick_days"] = wick;
+        check(mr.window_slot == slot++ && mr.fields() == expected, "unique MR window slot and receipt");
+    }
+    for (const auto& [name, top] : std::array<std::pair<std::string, unsigned>, 2>{
+             {{"narrow", 4U}, {"medium", 8U}}}) {
+        J base = wide;
+        base.update({{"spacing", name}, {"wick_days", 30U}, {"sigma_days", 7U}});
+        for (const bool rank : {false, true}) for (const bool expand : {false, true}) {
+            auto policy = base;
+            policy["wick_rank"] = rank;
+            if (expand) policy["spacing"] = name + "_wick";
+            const auto mr = parse(policy);
+            check(mr.fields().at("wick_rank") == rank && mr.uses_wick_step() == expand,
+                  "ranking and widening are independent");
+            check(mr.wick_detected(0, 4) && !mr.wick_detected(3, 59), "use only 30-day GRIDWIN1 bit");
+            check(mr.cycle_step(7, false) == 3 && mr.cycle_step(7, true) == (expand ? top : 3U),
+                  "only a flagged widened grid reaches the ceiling");
+            check(parse(mr.fields()).fields() == mr.fields(), "window comparison receipt round trip");
+        }
+        for (const auto* score : {"abn10", "abn_eqb"}) for (const bool rank : {false, true}) {
+            auto policy = base;
+            policy.update({{"score", score}, {"wick_rank", rank}});
+            const auto mr = parse(policy);
+            check(mr.score == score && mr.wick_rank == rank && mr.wick_days == 30 && mr.sigma_days == 7 &&
+                  mr.cycle_step(1, true) == top && mr.cycle_step(8, true) == 3 &&
+                  parse(mr.fields()).fields() == mr.fields(), "isolated ABN must retain its A/E trading grid");
+            for (const auto& delta : J::parse(R"([
+                {"wick_days":7}, {"sigma_days":90}, {"spacing":"narrow5"}, {"spacing":"medium_wick"},
+                {"venue_mean":true}, {"local_tp":"half"}, {"wick_rank":null}, {"wick_signal":"down"}
+            ])")) {
+                auto bad = policy;
+                bad.merge_patch(delta);
+                try { parse(bad); } catch (const grid::Error&) { continue; }
+                throw grid::Error("accepted unsupported window ABN: " + delta.dump());
+            }
+        }
+        for (const auto& [formula, factor] : std::array<std::pair<const char*, grid::Rational>, 4>{
+                 {{"half", grid::Rational("1.015")}, {"step", grid::Rational("1.03")},
+                  {"double", grid::Rational("1.06")}, {"recover", grid::Rational(100) / grid::Rational(97)}}}) {
+            auto policy = base;
+            policy["local_tp"] = formula;
+            const auto mr = parse(policy);
+            check(grid::sweep::step_tp_factor(mr.local_tp, grid::Rational(mr.cycle_step(7, false))) == factor,
+                  "step TP uses the frozen executable grid");
+        }
+        base["venue_mean"] = true;
+        check(parse(base).venue_mean, "window venue TP mean enabled");
+        for (const auto& delta : J::parse(R"([
+            {"local_tp":"step"}, {"wick_rank":false}, {"wick_rank":null}, {"spacing":"narrow_wick"},
+            {"spacing":"medium_wick"}, {"spacing":"wide"}, {"wick_days":null,"sigma_days":null}
+        ])")) {
+            auto bad = base;
+            bad.merge_patch(delta);
+            try { parse(bad); } catch (const grid::Error&) { continue; }
+            throw grid::Error("accepted conflicting TP comparison: " + delta.dump());
+        }
+    }
+    for (const auto& delta : J::parse(R"([
+        {"wick_days":null}, {"sigma_days":null}, {"wick_days":30.0}, {"sigma_days":true},
+        {"wick_days":4294967326}, {"wick_days":21}, {"sigma_days":14}, {"wick_signal":"down"},
+        {"spacing":"narrow8"}, {"spacing":null}, {"trail_minimum":false}, {"wick_rank":false}, {"score":"abn10"}
+    ])")) {
+        auto bad = wide;
+        bad["sigma_days"] = 7U;
+        bad["wick_days"] = 30U;
+        bad.merge_patch(delta);
+        try { parse(bad); } catch (const grid::Error&) { continue; }
+        throw grid::Error("accepted invalid MR window: " + delta.dump());
+    }
+}
 namespace fs = std::filesystem;
 std::string bytes(const fs::path& path) {
     std::ifstream input(path, std::ios::binary);
@@ -70,6 +445,38 @@ void replay_paths() {
     check(eager["chart_mode"] == "eager" && eager["charts_available"] == true && fs::file_size(root / "eager/series.jsonl") > 0,
           "legacy plans must keep eager charts");
     check(eager["configurations"][0]["total"]["buy_count"].get<unsigned>() > 10, "fixture must exercise multiple BUY fills");
+    for (const bool nested : {false, true}) {
+        auto copy = plan;
+        copy["output_dir"] = (root / "invalid-funding").string();
+        auto& owner = nested ? copy["configurations"][1] : copy;
+        owner["venue_funding_v1"] = {{"okx", "1000"}};
+        bool refused = false;
+        try { invoke(copy, "invalid-funding"); }
+        catch (const grid::Error& error) {
+            refused = std::string(error.what()).find("venue funding") != std::string::npos;
+        }
+        check(refused && !fs::exists(root / "invalid-funding"), "funding must never be ignored by unsupported sweeps");
+    }
+    for (const bool nested : {false, true}) {
+        auto copy = plan;
+        copy["output_dir"] = (root / "invalid-delay").string();
+        auto& owner = nested ? copy["configurations"][1] : copy;
+        for (const auto& value : J::array({true, 1, 0, "false", nullptr})) {
+            owner["delay_buy_1m_v1"] = value;
+            bool refused = false;
+            try { invoke(copy, "invalid-delay"); }
+            catch (const grid::Error& error) {
+                refused = std::string(error.what()).find("delay_buy_1m_v1") != std::string::npos;
+            }
+            check(refused && !fs::exists(root / "invalid-delay"), "retired BUY delay must be rejected before replay");
+        }
+    }
+    auto archived = plan;
+    archived["output_dir"] = (root / "archived").string();
+    archived["delay_buy_1m_v1"] = false;
+    check(invoke(archived, "archived") == 0 &&
+          read(root / "archived/summary.json")["configurations"] == eager["configurations"],
+          "an archived false flag must match omission and stay out of published results");
     {
         std::ifstream trades(root / "eager/trades.jsonl"); std::string line; std::getline(trades, line);
         const auto first_trade = J::parse(line);
@@ -434,6 +841,91 @@ void aggregate_tp_paths() {
     try { (void)invoke(plan, "truncated-batch"); } catch (const grid::Error&) { refused = true; }
     check(refused && !fs::exists(root / "truncated-batch"), "matrix batch must reject diagnostic history truncation");
 }
+void full_wick_grid_recovery(const fs::path& root) {
+    // Two BUYs at 90 and 81. After the minimum changes to 1.5, only the
+    // upper wick crosses the SELL at 98.33. Both units must sell at once.
+    constexpr std::int64_t start = 1704067200000, minute = grid::minute_ms;
+    const auto append = [](std::string& data, std::uint64_t value, unsigned size) {
+        for (unsigned i = 0; i < size; ++i) data += static_cast<char>((value >> (8 * i)) & 255U);
+    };
+    std::string bars;
+    constexpr std::array<float, 8> prices = {100, 79, 79, 97, 97, 60, 60, 111};
+    for (std::size_t i = 0; i < prices.size(); ++i) {
+        append(bars, start + i * minute, 8);
+        for (unsigned phase = 0; phase < 4; ++phase)
+            append(bars, std::bit_cast<std::uint32_t>(i == 3 && phase == 1 ? 99.F : prices[i]), 4);
+    }
+    std::ofstream(root / "wick.bin", std::ios::binary) << bars;
+    const J rules{{"price_mode","tick"},{"price_tick","0.01"},{"amount_tick","1"},{"min_amount","1"},{"min_cost","0"}};
+    const J market{{"id","gate:A/USDT"},{"venue","gate"},{"symbol","A/USDT"},{"rules",rules},
+        {"path",(root / "wick.bin").string()},{"sha256",hash(bars)},{"records",prices.size()},
+        {"first_ms",start},{"last_ms",start + 7 * minute}};
+    J events = J::array({{{"id",market.at("id")},{"sha256",hash(bars)},{"at_ms",start},{"rules",rules},
+        {"block_buy",false},{"cancel",false}}});
+    auto change = events.front();
+    change.update({{"at_ms",start + 2 * minute},{"cancel",true}});
+    change["rules"].update({{"amount_tick","0.1"},{"min_amount","1.5"}});
+    events.push_back(change);
+
+    // One completed hourly selection observation in the v1 cache format.
+    J item = market;
+    item.update({{"base","A"},{"quote","USDT"},{"trade",true},{"topology",true}});
+    const auto manifest = J::array({item});
+    const auto feature_plan = hash("wick-grid");
+    const auto metadata = J{{"schema","grid-portfolio-selection-cache-v1"},{"plan_sha256",feature_plan},
+        {"source_manifest_sha256",hash(manifest.dump())},{"sources",manifest},{"start_ms",start},
+        {"end_ms",start + 60 * minute},{"frame_count",1},{"trade_source_ids",J::array({market.at("id")})}}.dump();
+    std::string cache = "GRSFTR01";
+    append(cache, metadata.size(), 4); append(cache, 40, 4); append(cache, 1, 8);
+    append(cache, 1, 4); append(cache, 0, 4); cache += metadata;
+    for (auto v : {1U, 1U, std::bit_cast<std::uint32_t>(100.F), 15U}) append(cache, v, 4);
+    for (auto v : {0.3, 0.1, 0.2}) append(cache, std::bit_cast<std::uint64_t>(v), 8);
+    std::ofstream(root / "wick.features", std::ios::binary) << cache;
+    auto plan = J::parse(R"({
+        "schema":"grid-research-sweep-plan-v2","mode":"validation","threads":1,"block_bytes":4096,
+        "max_timestamp_groups":1,"trace":true,"chart_mode":"on_demand","summary_stdout":false,
+        "matrix_kind":"aggregate_tp_v1","statistics_mode":"monthly_v1","balance_statistics":"daily",
+        "execution_model":"limit_orders_v1","result_output":"framed_msgpack_v1",
+        "buy_age_tp_study_v1":true,"grid_buy_policy_v2":"skip","single_daily_v1":true,
+        "release_closed_pairs_on_global_tp_v1":true,"release_closed_pairs_on_venue_tp_v1":true,
+        "reprice_sell_on_scope_tp_v1":true,"reprice_sell_on_new_minute_v1":true,
+        "record_exit_episodes_v1":true,"record_tp_sell_wait_v1":true,"record_tp_signals_v1":true,
+        "runtime_limits":{"rss_bytes":0,"min_available_bytes":0,"min_free_disk_bytes":0,"max_output_bytes":0},
+        "configurations":[{"id":"wick","step_pct":"10","tp_pct":"15","grid_depth_pct":"60",
+          "exchange_tp_pct":"2","global_tp_pct":"2","record_portfolio_phases_v1":true,"equity_tp_v1":true,
+          "portfolio_selection_v1":{"top_k":20,"weight":"fixed","score":"protected"},
+          "prepost_full_grid_v1":true,"independent_minute_tp_cycles_v1":true,"tp_freshness_v1":"last_known_capped",
+          "venue_funding_v1":{"gate":"2000"},"mr_v1":{"lower_entry":true,"trail_minutes":5,"confirm_minutes":15,
+          "wick_minimum":true,"carry_gaps":true}}]})");
+    plan["sources"] = J::array({market});
+    plan["market_rules_v1"] = {{"policy","B1"},{"events",events},{"sha256",hash(events.dump())}};
+    plan["selection_features"] = {{"path",(root / "wick.features").string()},
+        {"sha256",hash(cache)},{"plan_sha256",feature_plan}};
+    const auto invoke = [&](const char* name, unsigned stop, bool resume) {
+        plan.update({{"output_dir",(root / name).string()},{"stop_after_blocks",stop},{"resume",resume}});
+        write(root / "wick.json", plan);
+        return grid::sweep::run((root / "wick.json").string());
+    };
+    check(invoke("full", 0, false) == 0 && invoke("pause", 4, false) == 3, "full wick SELL fixture failed");
+    const auto latest = root / "pause/checkpoint.latest.json";
+    const auto snapshot = bytes(latest);
+    const auto pair = read(latest).at("configurations").front().at("pairs").front();
+    check(pair.at("metrics").at("sell_count") == 1 && pair.at("quantity") == "0/1" &&
+          pair.at("accepted_sell_lots") == "0" &&
+          !pair.contains("released_since_post_v1"), "wick SELL left an unfilled remainder");
+    // A valid checksum must not make an old partial-fill checkpoint resumable.
+    auto payload = snapshot.substr(0, snapshot.rfind("],\"payload_sha256\":\""));
+    payload.insert(payload.find("\"accepted_sell_lots\":"), R"("released_since_post_v1":"1",)");
+    std::ofstream(latest) << payload << "],\"payload_sha256\":\"" << hash(payload) << "\"}\n";
+    fs::remove(latest.parent_path() / "checkpoint.previous.json");
+    std::string error;
+    try { (void)invoke("pause", 0, true); } catch (const std::exception& e) { error = e.what(); }
+    check(error.find("partial SELL checkpoint") != std::string::npos, "accepted partial SELL checkpoint");
+    std::ofstream(latest) << snapshot;
+    check(invoke("pause", 0, true) == 0, "full wick SELL checkpoint recovery failed");
+    for (const auto* file : {"trades.jsonl", "series.bin", "configurations.bin"})
+        check(bytes(root / "pause" / file) == bytes(root / "full" / file), "full wick SELL restart changed output");
+}
 void venue_calendar_paths() {
     std::array<char, 64> pattern{};
     const std::string name = "/tmp/grid-sweep-calendar-XXXXXX";
@@ -441,6 +933,7 @@ void venue_calendar_paths() {
     const auto* created = ::mkdtemp(pattern.data()); check(created != nullptr, "calendar fixture directory creation failed");
     const fs::path root(created);
     struct Cleanup { fs::path path; ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); } } cleanup{root};
+    full_wick_grid_recovery(root);
     constexpr std::int64_t jan15 = 1705276800000, feb1 = 1706745600000, feb15 = 1707955200000;
     constexpr std::int64_t mar1 = 1709251200000, mar15 = 1710460800000;
     constexpr std::int64_t apr1 = 1711929600000, apr15 = 1713139200000;
@@ -488,6 +981,109 @@ void venue_calendar_paths() {
         const auto path = root / (id + "-plan.json"); member["output_dir"] = (root / id).string();
         write(path, member); return grid::sweep::run(path.string());
     };
+    {
+        auto test = plan;
+        test["start_ms"] = mar1 - 2 * grid::minute_ms;
+        test["end_ms"] = mar1 + 4 * grid::minute_ms;
+        test["max_timestamp_groups"] = 1;
+        test["sources"].push_back(source("gate", {mar1 - grid::minute_ms, mar1,
+            mar1 + grid::minute_ms, mar1 + 2 * grid::minute_ms}, {100, 90, 92, 120}, "MIN"));
+        for (const auto key : {"source_ids", "selected_source_ids"}) {
+            auto& ids = test["source_selection"][key];
+            ids.push_back("gate:MIN/USDT");
+            std::sort(ids.begin(), ids.end());
+        }
+        test["balance_statistics"] = "daily";
+        test["execution_model"] = "limit_orders_v1";
+        check(invoke(test, "daily") == 0, "daily LIMIT reference failed");
+        test["minute_balances_v1"] = true;
+        check(invoke(test, "minute") == 0, "minute LIMIT replay failed");
+        const auto result = read(root / "minute/summary.json");
+        const auto& info = result.at("minute_balances_v1");
+        const auto raw = bytes(root / "minute/minutes.bin.zst");
+        check(info.at("bytes") == raw.size() && info.at("sha256") == hash(raw) &&
+              raw.substr(8, 4) == "GMR1" && info.at("frames") == 10 && info.at("rows") == 24,
+              "minute digest, frame count or partial-day span");
+        check(result["configurations"] == read(root / "daily/summary.json")["configurations"] &&
+              bytes(root / "daily/series.bin") == bytes(root / "minute/series.bin"),
+              "minute observer must preserve daily results byte for byte");
+        test["stop_after_blocks"] = 4;
+        check(invoke(test, "minutes-resume") == 3, "minute checkpoint failed");
+        const auto resumed = root / "minutes-resume/minutes.bin.zst";
+        check(fs::file_size(resumed) > 0, "minute checkpoint lacks committed prefix");
+        const auto latest = root / "minutes-resume/checkpoint.latest.json";
+        const auto snapshot = bytes(latest);
+        const auto cutoff = snapshot.rfind("],\"payload_sha256\":\"");
+        const auto payload = snapshot.substr(0, cutoff);
+        const auto parsed = J::parse(snapshot);
+        check(cutoff != std::string::npos && parsed.at("payload_sha256") == hash(payload) &&
+              parsed.at("configurations").size() == 2, "checkpoint must still be signed, ordinary JSON");
+        const auto sign = [](const std::string& data) {
+            return data + "],\"payload_sha256\":\"" + hash(data) + "\"}\n";
+        };
+        // Recompute a valid digest for malformed rows. Recovery must also
+        // enforce the configuration framing and the exact distribution itself.
+        const auto invalid = [&](const std::string& id, const std::string& replacement) {
+            fs::copy(latest.parent_path(), root / id, fs::copy_options::recursive);
+            fs::remove(root / id / "checkpoint.previous.json");
+            std::ofstream(root / id / "checkpoint.latest.json") << replacement;
+            auto replay = test;
+            replay["stop_after_blocks"] = 0;
+            replay["resume"] = true;
+            bool rejected = false;
+            try { rejected = invoke(replay, id) != 0; } catch (const std::exception&) { rejected = true; }
+            check(rejected && !fs::exists(root / id / "summary.json"), "accepted malformed checkpoint");
+        };
+        const auto between = payload.find("},\n{");
+        const auto first_value = payload.find("[\n[\"");
+        check(between != std::string::npos && first_value != std::string::npos,
+              "fixture lacks configuration separator or nonempty streamed histogram");
+        invalid("missing-comma", sign(std::string(payload).erase(between + 1, 1)));
+        invalid("trailing-comma", sign(std::string(payload).insert(payload.size() - 1, ",")));
+        invalid("zero-duration", sign(std::string(payload).insert(first_value + 2, "[\"0\",0],")));
+        invalid("large-chunk", sign(std::string(payload).insert(first_value + 2, 81920, '0')));
+        invalid("incorrect-hash", std::string(snapshot).replace(cutoff + 20, 64, 64, '0'));
+        // Single-line v1 snapshots from earlier builds must retain their
+        // original checksum and exact financial semantics on recovery.
+        auto legacy = test;
+        check(invoke(legacy, "minute-legacy") == 3, "legacy fixture pause failed");
+        const auto legacy_path = root / "minute-legacy/checkpoint.latest.json";
+        const auto legacy_input = bytes(legacy_path);
+        const auto legacy_json = J::parse(legacy_input);
+        auto legacy_data = legacy_input.substr(0, legacy_input.find('\n') + 1);
+        for (const auto& config : legacy_json.at("configurations"))
+            legacy_data += config.dump() + (&config == &legacy_json.at("configurations").back() ? "\n" : ",\n");
+        std::ofstream(legacy_path) << sign(legacy_data);
+        fs::remove(legacy_path.parent_path() / "checkpoint.previous.json");
+        legacy["stop_after_blocks"] = 0;
+        legacy["resume"] = true;
+        check(invoke(legacy, "minute-legacy") == 0 && bytes(root / "minute-legacy/minutes.bin.zst") == raw &&
+              read(root / "minute-legacy/summary.json")["configurations"] == result["configurations"],
+              "single-line balance checkpoint compatibility");
+        { std::ofstream suffix(resumed, std::ios::app); suffix << "uncommitted"; }
+        test["stop_after_blocks"] = 0;
+        test["resume"] = true;
+        check(invoke(test, "minutes-resume") == 0 && bytes(resumed) == raw &&
+              read(root / "minutes-resume/summary.json")["configurations"] == result["configurations"],
+              "minute recovery must truncate suffix and resume unfinished UTC day");
+
+        // Multiple UTC frames in one work block, a partial day at the cut
+        // and a quiet tail. A restart must not depend on compression timing.
+        test["resume"] = false;
+        test["max_timestamp_groups"] = 4096;
+        test["start_ms"] = mar1 - 4 * 1440 * grid::minute_ms;
+        test["end_ms"] = mar1 + 2 * 1440 * grid::minute_ms;
+        check(invoke(test, "minute-serial") == 0, "serial multi-day reference failed");
+        test["threads"] = 4;
+        test["stop_after_blocks"] = 1;
+        check(invoke(test, "minute-parallel") == 3, "parallel minute checkpoint failed");
+        test["stop_after_blocks"] = 0;
+        test["resume"] = true;
+        check(invoke(test, "minute-parallel") == 0 &&
+              bytes(root / "minute-parallel/minutes.bin.zst") == bytes(root / "minute-serial/minutes.bin.zst") &&
+              bytes(root / "minute-parallel/series.bin") == bytes(root / "minute-serial/series.bin"),
+              "parallel compression changed frame order, minute bytes or daily results");
+    }
     check(invoke(plan, "one") == 0, "single-worker venue calendar replay failed");
     const auto summary = read(root / "one/summary.json");
     check(summary["statistics_calendar_scope"] == "venue_own_observed_span_v1", "venue calendar policy marker missing");
@@ -631,6 +1227,11 @@ int main() {
         const auto below_minimum = grid::Float32Price{1}.exact() / grid::Rational(2);
         check(grid::sweep::buy_cutoff(below_minimum) == 0, "below-range BUY sentinel");
         check(grid::sweep::sell_cutoff(below_minimum) == 1, "below-range SELL cutoff");
+        listing_study_scales();
+        split_buy_tests();
+        mr_spacing_paths();
+        mr_window_paths();
+        mr_fixed_sell_paths();
         replay_paths();
         grid_depth_paths();
         aggregate_tp_paths();

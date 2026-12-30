@@ -1,6 +1,7 @@
 // Research-only BUY expiry. Deadlines belong to filled positions, not market quotes.
 std::int64_t addition_age_ms = 0;
 unsigned max_additions = 0;
+bool first_buy_only = false;
 bool young_five_buys = false;
 bool keep_resting_addition = false;
 std::set<std::pair<std::int64_t, std::size_t>> addition_deadlines;
@@ -43,7 +44,6 @@ auto addition_deadline(const Pair& p) const {
 }
 void clear_pending_addition(Pair& p) {
     if (strict_grid) p.withdraw_buy();
-    p.deferred_buy_ms = 0;
     p.buy = Rational(); p.buy_bits = 0; p.balance_order_dirty = true;
 }
 void expire_additions(std::int64_t timestamp) {
@@ -64,7 +64,7 @@ void expire_additions(std::int64_t timestamp) {
         addition_deadlines.erase(addition_deadlines.begin());
         auto& p = pairs[index];
         const auto& source = *p.source;
-        require(p.quantity.sign() > 0 && !p.additions_expired, "stale BUY age deadline");
+        require(p.position() && !p.additions_expired, "stale BUY age deadline");
         advance_performance(deadline);
         end_rank_grace(p);
         p.additions_expired = true;

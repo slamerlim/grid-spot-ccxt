@@ -10,6 +10,25 @@ from scripts.build_results_gallery import hourly_balances, saved_observations, s
 from scripts.results_accounting import HOUR, METRICS
 from scripts.results_gallery import Gallery, Writer, decode_curve
 from scripts.results_gallery_funded import nav_card
+from tests.research.test_results_gallery import sample
+
+
+def test_scope_preserves_exact_30_day_rate_and_simultaneous_denominators(tmp_path: Path) -> None:
+    tables, months, _ = sample()
+    row = dict(tables["total"], minutes=61 * 1440, spent_mean="3000/61", spent_median="0")
+    row["rp_30d"] = str(F(row["rp"]) * 30 / 61)
+    w = Writer(tmp_path)
+    old = scope_card(w, row, months["total"], {})["stats"]
+    assert "committed_mean" not in old
+    row.update(committed_mean="4550/61", committed_median="50", committed_max="150")
+    stats = scope_card(w, row, months["total"], {})["stats"]
+    w.close()
+    assert stats["minutes"] == 61 * 1440
+    assert F(stats["rp_30d"]) == F("9.58") * 30 / 61 != F(stats["monthly_rp_usdt"])
+    for prefix in ("spent", "committed"):
+        for suffix in ("mean", "median", "max"):
+            key = f"{prefix}_{suffix}"
+            assert stats[key] == row[key]
 
 
 def test_preexisting_bits_remain_stable() -> None:

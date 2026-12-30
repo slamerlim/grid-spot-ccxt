@@ -74,22 +74,20 @@ std::vector<Rational> grid_prices(const Rational& anchor, const Rational& spacin
     }
     return result;
 }
-TakeProfit aggregate_take_profit(const Rational& owned, const Rational& cost, const Market& market,
-                                 const Rational& spacing, const Rational& net_target, const Fee& fee_rule) {
-    market.validate(); fee_rule.validate(); positive(owned, "positive inventory required");
-    nonnegative(cost, "negative acquisition cost"); positive(spacing, "positive spacing required");
-    positive(net_target, "positive net target required");
+Rational fee_adjusted_sell_amount(const Rational& owned, const Rational& amount_tick, const Fee& fee_rule) {
+    fee_rule.validate(); positive(owned, "positive inventory required");
+    positive(amount_tick, "positive amount tick required");
     const auto base_required = [&fee_rule](const Rational& candidate) {
         return candidate + (fee_rule.currency == "BASE" ? fee_rule.estimate(Rational(1), candidate) : Rational());
     };
-    Rational amount = owned.rounded(market.amount_tick, false);
+    Rational amount = owned.rounded(amount_tick, false);
     if (fee_rule.currency == "BASE" && fee_rule.rate.sign() > 0) {
-        amount = (owned / (Rational(1) + fee_rule.rate).decimal96()).decimal96().rounded(market.amount_tick, false);
+        amount = (owned / (Rational(1) + fee_rule.rate).decimal96()).decimal96().rounded(amount_tick, false);
         if (base_required(amount) > owned) {
             Rational lower, upper(amount);
             bool complete = false;
             for (unsigned step = 0; step < 1024; ++step) {
-                const Rational midpoint = ((lower + upper) / Rational(2)).rounded(market.amount_tick, false);
+                const Rational midpoint = ((lower + upper) / Rational(2)).rounded(amount_tick, false);
                 if (midpoint <= lower) { complete = true; break; }
                 if (base_required(midpoint) <= owned) lower = midpoint; else upper = midpoint;
             }
@@ -97,6 +95,14 @@ TakeProfit aggregate_take_profit(const Rational& owned, const Rational& cost, co
             amount = lower;
         }
     }
+    return amount;
+}
+TakeProfit aggregate_take_profit(const Rational& owned, const Rational& cost, const Market& market,
+                                 const Rational& spacing, const Rational& net_target, const Fee& fee_rule) {
+    market.validate(); fee_rule.validate(); positive(owned, "positive inventory required");
+    nonnegative(cost, "negative acquisition cost"); positive(spacing, "positive spacing required");
+    positive(net_target, "positive net target required");
+    const auto amount = fee_adjusted_sell_amount(owned, market.amount_tick, fee_rule);
     if (amount.sign() <= 0 || !market.sell_amount.admits(amount))
         throw Error("inventory below SELL amount minimum or above maximum");
     const Rational geometric = ((cost / owned).decimal96() * (Rational(1) + spacing).decimal96()).decimal96();
@@ -120,7 +126,7 @@ TakeProfit aggregate_take_profit(const Rational& owned, const Rational& cost, co
     if (!complete) throw Error("SELL price search bound exceeded");
     if (price * owned < cost * (Rational(1) + spacing) || !market.valid(price, amount, false))
         throw Error("no valid profitable aggregate SELL");
-    const Rational reserved = base_required(amount);
+    const Rational reserved = amount + (fee_rule.currency == "BASE" ? fee_rule.estimate(Rational(1), amount) : Rational());
     if (reserved > owned) throw Error("SELL fee exceeds owned base");
     return {price, amount, reserved, owned - reserved, profit, fee, geometric, target};
 }

@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from fractions import Fraction
 from itertools import groupby
 from typing import Any
 
-import altair as alt
 import pandas as pd  # type: ignore[import-untyped]
+import plotly.graph_objects as go  # type: ignore[import-untyped]
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
 from scripts import results_charts as plots
 from scripts import results_viewer_data as data
-from scripts.results_accounting import HOUR, BarValues
+from scripts.realized_metrics import monthly_realized_pnl, realized_amounts
+from scripts.results_accounting import HOUR, BarValues, window_months
 from scripts.results_accounting import METRICS as BAR_METRICS
+from scripts.results_balance_chart import ALL_EDGES, balance_chart, ohlc_lines
 from scripts.results_shortlist_detail import ORDERS
 
 GROUPS = {"all": "Все конфигурации", "matrix": "Вся матрица", "shortlist": "Топ-10"}
@@ -32,33 +34,34 @@ SPOT_BALANCES = {
     "spent": "Закупочная стоимость открытых монет без комиссий",
 }
 BALANCE_COLUMNS = tuple("base_cost_free_max" if k == "base_cost_free" else k for k in SPOT_BALANCES)
+# Stored chart and table keys are stable. The archived "rp" series is signed realized PnL.
 PRIMARY_CHARTS = ("rp", "equity", "spent")
 MONEY = {
-    "profit_closed": "Сумма прибыльных закрытий (P)",
-    "rp": "Результат всех закрытий (RP)",
-    "profit_30d": "P за 30 дней",
-    "rp_30d": "Средний RP за 30 дней",
+    "profit_closed": "RP (прибыльные закрытия)",
+    "rp": "Реализованный PnL",
+    "profit_30d": "RP за 30 дней",
+    "monthly_rp": "Среднемесячный реализованный PnL",
     "spent_max": "Пик spent",
     "spent_median": "Медиана spent",
     "spent_mean": "Средний spent",
     "capital": "Расчётная потребность в капитале",
     **{k: f"{k} · {label.lower()}" for k, label in SPOT_BALANCES.items()},
     "equity": "Изменение Equity",
-    "total_pnl": "Чистый PnL",
+    "total_pnl": "Общий PnL",
     "max_drawdown": "Максимальная просадка",
     "fees": "Комиссии",
     "realized_gross": "Закрытый PnL до комиссий",
     "unrealized_gross": "Открытый PnL до комиссий",
 }
 RP_RATES = {
-    "rp_30d_pct_max": "RP за 30 дней / пик spent, %",
-    "rp_30d_pct_median": "RP за 30 дней / медиана spent, %",
-    "rp_30d_pct_mean": "RP за 30 дней / средний spent, %",
+    "monthly_rp_pct_max": "Среднемесячный реализованный PnL / пик spent, %",
+    "monthly_rp_pct_median": "Среднемесячный реализованный PnL / медиана spent, %",
+    "monthly_rp_pct_mean": "Среднемесячный реализованный PnL / средний spent, %",
 }
 PROFIT_RATES = {
-    "profit_30d_pct_max": "P за 30 дней / пик spent, %",
-    "profit_30d_pct_median": "P за 30 дней / медиана spent, %",
-    "profit_30d_pct_mean": "P за 30 дней / средний spent, %",
+    "profit_30d_pct_max": "RP за 30 дней / пик spent, %",
+    "profit_30d_pct_median": "RP за 30 дней / медиана spent, %",
+    "profit_30d_pct_mean": "RP за 30 дней / средний spent, %",
 }
 PARAMS = ("step_pct", "tp_pct", "exchange_tp_pct", "global_tp_pct", "buy_floor_pct")
 BASE_FIELDS = (
@@ -97,44 +100,41 @@ COLUMN_HELP = {
         "Сколько заработала или потеряла стратегия с учётом открытых монет и уплаченных комиссий."
     ),
     "equity": (
-        "Изменение стоимости портфеля с начала периода. В этой модели совпадает с чистым PnL."
+        "Изменение стоимости портфеля с начала периода. В этой модели совпадает с общим PnL."
     ),
     "profit_closed": (
         "Сумма положительных результатов закрытий после комиссий покупки и продажи. "
-        "Например, закрытия +10 и −4 дают P = 10 и RP = 6."
+        "Например, закрытия +10 и −4 дают RP = 10 и реализованный PnL = 6."
     ),
     "rp": (
         "Сумма результатов всех закрытых позиций после обеих комиссий, включая убытки. "
-        "Разность P и RP показывает потери на убыточных закрытиях."
+        "Разница между RP и реализованным PnL показывает сумму убытков по закрытым позициям."
     ),
     "profit_30d": (
-        "P за весь период делится на его фактическую длительность в сутках и умножается на 30. "
+        "RP за весь период делится на его фактическую длительность в сутках и умножается на 30. "
         "Показывает средний темп прибыльных закрытий за 30 суток."
     ),
-    "profit_30d_pct_max": "P за 30 дней в процентах от максимальной суммы в открытых позициях.",
+    "profit_30d_pct_max": "RP за 30 дней в процентах от максимальной суммы в открытых позициях.",
     "profit_30d_pct_median": (
-        "P за 30 дней в процентах от медианного spent на конец минуты. "
+        "RP за 30 дней в процентах от медианного spent на конец минуты. "
         "Как минимум половину минут в позициях было столько средств или меньше."
     ),
     "profit_30d_pct_mean": (
-        "P за 30 дней в процентах от среднего spent на конец минуты. "
+        "RP за 30 дней в процентах от среднего spent на конец минуты. "
         "Все минуты выбранного периода, включая нулевые, имеют одинаковый вес."
     ),
-    "rp_30d": (
-        "Средний темп закрытой прибыли за 30 календарных дней по всему периоду. В режиме % "
-        "совпадает с «RP за 30 дней / пик spent». Итоги отдельных месяцев приведены в карточке."
+    "monthly_rp": (
+        "Реализованный PnL за период, делённый на число календарных месяцев. "
+        "В режиме % результат показан относительно пика spent за весь период."
     ),
-    "rp_30d_pct_max": (
-        "Средний 30-дневный RP в процентах от наибольшей суммы в позициях. Сравнивает темп "
-        "закрытой прибыли с пиковым вложением."
+    "monthly_rp_pct_max": (
+        "Среднемесячный реализованный PnL в процентах от наибольшей суммы в открытых позициях."
     ),
-    "rp_30d_pct_median": (
-        "Средний 30-дневный RP в процентах от медианного минутного spent. При малом типичном "
-        "вложении процент может быть большим."
+    "monthly_rp_pct_median": (
+        "Среднемесячный реализованный PnL в процентах от медианы минутных значений spent."
     ),
-    "rp_30d_pct_mean": (
-        "Средний 30-дневный RP в процентах от среднего минутного spent. Показывает, сколько "
-        "закрытой прибыли приносили обычно занятые средства."
+    "monthly_rp_pct_mean": (
+        "Среднемесячный реализованный PnL в процентах от среднего минутного spent."
     ),
     "spent_max": (
         "Наибольшая одновременная закупочная стоимость открытых позиций. В USDT показывает "
@@ -178,13 +178,14 @@ COLUMN_HELP = {
         "Сумма всех списанных комиссий. Включает комиссии за покупки монет, оставшихся открытыми."
     ),
     "realized_gross": (
-        "Результат закрытых позиций до комиссий. Разница с RP показывает комиссии этих позиций."
+        "Результат закрытий до комиссий. Разница с реализованным PnL равна сумме комиссий "
+        "закрытых позиций."
     ),
     "unrealized_gross": (
         "Прибыль или убыток открытых позиций до комиссий по последней известной цене."
     ),
     "max_drawdown": (
-        "Наибольшее падение чистого накопленного PnL от ранее достигнутого максимума. В режиме "
+        "Наибольшее падение общего накопленного PnL от ранее достигнутого максимума. В режиме "
         "% делится на пик spent за весь выбранный период."
     ),
     "buy_count": "Число исполненных покупок. Докупки одной позиции считаются отдельно.",
@@ -209,18 +210,18 @@ COLUMN_HELP = {
         "отсутствии отрицательных месячных PnL."
     ),
     "positive_months_pct": (
-        "Доля общих полных месяцев UTC, в которых чистый PnL положителен сразу при обоих "
+        "Доля общих полных месяцев UTC, в которых общий PnL положителен сразу при обоих "
         "порядках цен. Показывает регулярность прибыли."
     ),
     "hit_months_pct": (
-        "Доля общих полных месяцев UTC, когда чистый PnL строго выше 10% месячного пика spent в "
+        "Доля общих полных месяцев UTC, когда общий PnL строго выше 10% месячного пика spent в "
         "обоих порядках цен. Измеряет попадания в цель."
     ),
     **{
         key + "_" + order: f"{explanation} Порядок цен {label}."
         for order, label in ORDERS.items()
         for key, explanation in (
-            ("return", "Чистый PnL за выбранный период в процентах от пика spent этого периода."),
+            ("return", "Общий PnL за выбранный период в процентах от пика spent этого периода."),
             (
                 "median",
                 "Типичный месяц. Медиана чистых месячных PnL в процентах от пика spent "
@@ -243,7 +244,7 @@ def profit_columns(units: str) -> list[str]:
 
 def fields(units: str) -> dict[str, data.Column]:
     suffix = "USDT" if units == "usdt" else "% от пика spent"
-    titles = dict(MONEY, equity="Чистый PnL (изменение Equity)")
+    titles = dict(MONEY, equity="Общий PnL (изменение Equity)")
     for key in SPOT_BALANCES:
         titles[key] += " на конец периода"
     del titles["base_cost_free"]
@@ -264,11 +265,27 @@ def money(value: Any, peak: Fraction, units: str) -> Fraction | None:
 
 
 def table_row(
-    source: Mapping[str, Any], units: str, free_peak: tuple[int, Fraction] | None = None
+    source: Mapping[str, Any],
+    units: str,
+    free_peak: tuple[int, Fraction] | None = None,
+    *,
+    months: int | None = None,
 ) -> data.Row:
     peak = Fraction(source["spent_max"])
+    if months is None and source.get("end_ms", 0) > source.get("start_ms", 0):
+        months = window_months(source["start_ms"], source["end_ms"])
+    average = monthly_realized_pnl(source, months)
+    amounts = realized_amounts(source)
+    monetary = {
+        "monthly_rp": average,
+        "rp": amounts["realized_pnl"],
+        "profit_closed": amounts["realized_profit"],
+    }
     row: data.Row = {"id": source["config_id"]}
-    for k in (*PARAMS, "sharpe", "sortino", "buy_count", "sell_count", *PROFIT_RATES, *RP_RATES):
+    for key in RP_RATES:
+        denominator = source.get(key.replace("monthly_rp_pct_", "spent_"))
+        row[key] = money(average, Fraction(denominator), "pct") if denominator is not None else None
+    for k in (*PARAMS, "sharpe", "sortino", "buy_count", "sell_count", *PROFIT_RATES):
         value = source.get(k)
         row[k] = Fraction(value) if value is not None else None
     for k in ("sharpe_status", "sortino_status"):
@@ -278,7 +295,7 @@ def table_row(
         row["buy_floor_pct"] = -abs(Fraction(str(row["buy_floor_pct"])))
     for key in MONEY:
         if key != "base_cost_free":
-            row[key] = money(source.get(key), peak, units)
+            row[key] = money(monetary.get(key, source.get(key)), peak, units)
     if free_peak is not None:
         row["base_cost_free_max"] = money(free_peak[1], peak, units)
     return row
@@ -333,7 +350,7 @@ def month_frame(
     months: Iterable[dict[str, Any]], total: Mapping[str, Any], units: str
 ) -> pd.DataFrame:
     period_net = Fraction()
-    pnl = f"Чистый PnL, {UNITS[units]}"
+    pnl = f"Общий PnL, {UNITS[units]}"
     rows: list[dict[str, Any]] = []
     for month in months:
         net = Fraction(month["total_pnl"])
@@ -366,40 +383,32 @@ def monthly_results(
         return st.container()
     frame = pd.concat(frames, ignore_index=True).sort_values(["Месяц UTC", "Порядок цен"])
     suffix = UNITS[units]
-    pnl = f"Чистый PnL, {suffix}"
-    st.subheader("Месячный чистый PnL", anchor="dynamics")
+    pnl = f"Общий PnL, {suffix}"
+    st.subheader("Общий PnL за месяц", anchor="dynamics")
     st.caption(plots.LEGEND)
-    bars = (
-        alt.Chart(frame)
-        .mark_bar()
-        .encode(
-            x=alt.X("Месяц UTC:O", sort="ascending"),
-            xOffset="Порядок цен:N",
-            y=alt.Y(f"{pnl}:Q", scale=alt.Scale(zero=True, padding=14), stack=None),
-            color=alt.Color("Порядок цен:N"),
-            opacity=alt.condition(alt.datum["Полный месяц"], alt.value(1), alt.value(0.5)),
-            tooltip=[
-                "Месяц UTC:O",
-                "Порядок цен:N",
-                alt.Tooltip(f"{pnl}:Q", format=",.15~g"),
-                "Полный месяц:N",
+    pnl_chart = plots.figure(height=310, x_title="Месяц UTC", y_title=pnl)
+    pnl_chart.update_layout(barmode="group")
+    pnl_chart.update_xaxes(type="category", categoryorder="category ascending")
+    for order, group in frame.groupby("Порядок цен", sort=False):
+        complete = group["Полный месяц"].tolist()
+        months_utc = group["Месяц UTC"].tolist()
+        i = len(pnl_chart.data)
+        plots.add_series(
+            pnl_chart,
+            months_utc,
+            [None if pd.isna(v) else float(v) for v in group[pnl]],
+            name=str(order),
+            kind="bar",
+            labels=[
+                month if full else f"{month} · неполный месяц"
+                for month, full in zip(months_utc, complete, strict=True)
             ],
         )
-    )
-    baseline = (
-        alt.Chart(pd.DataFrame({"Ноль": [0]}))
-        .mark_rule(color="#78828b")
-        .encode(y=alt.Y("Ноль:Q", title=pnl))
-    )
-    pnl_chart = plots.interactive(bars, "Месяц UTC", pnl, series="Порядок цен") + baseline
+        pnl_chart.data[i].marker.opacity = [1 if full else 0.5 for full in complete]
+    pnl_chart.add_hline(y=0, line_color="#78828b")
     if units == "pct":
-        target = (
-            alt.Chart(pd.DataFrame({"Цель": [10]}))
-            .mark_rule(color="#aa6a13", strokeDash=[6, 4])
-            .encode(y=alt.Y("Цель:Q", title=pnl), tooltip=alt.value("Цель +10%"))
-        )
-        pnl_chart += target
-    st.altair_chart(pnl_chart.properties(height=310), width="stretch")
+        pnl_chart.add_hline(y=10, line_color="#aa6a13", line_dash="dash")
+    plots.numeric_chart(pnl_chart, "monthly_pnl", "Общий PnL за месяц", 0)
     if units == "pct":
         st.caption(
             "Пунктир — цель +10% от пика spent этого месяца. При нулевом пике процент не определён."
@@ -451,28 +460,30 @@ def pnl_changes(
     lo: int,
     hi: int,
     step: int,
+    *,
+    metric: str = "equity",
+    previous_close: Fraction | None = None,
 ) -> list[tuple[Any, ...]]:
-    """Rebase each observed equity range on the preceding close, including window edges."""
+    """Rebase cumulative Equity or realized PnL on the preceding close."""
     first = scope_start // step * step
-    previous: Fraction | None = None
-    last: int | None = None
+    previous = previous_close
+    last = lo - lo % step - step if previous_close is not None else None
     result = []
-    idx = BAR_METRICS.index("equity")
+    idx = BAR_METRICS.index(metric)
     for stamp, values in bars:
         if stamp >= hi:
             break
         if stamp + step < lo:
             continue
-        equity = values[idx]
-        # Only the original empty start has zero cumulative PnL. A missing
-        # observation does not justify attributing a whole gap to the next hour.
-        if stamp == first:
+        bar = values[idx]
+        # Only the original empty start has a known zero baseline.
+        if stamp == first and previous is None:
             previous = Fraction()
         elif last != stamp - step:
             previous = None
         if previous is not None and stamp + step > lo:
-            result.append((stamp, *(Fraction(v) - previous for v in equity)))
-        previous = Fraction(equity[-1])
+            result.append((stamp, *(Fraction(v) - previous for v in bar)))
+        previous = Fraction(bar[-1])
         last = stamp
     return result
 
@@ -485,13 +496,14 @@ def period_chart(
     start: int,
     end: int,
     interval: int | None,
-) -> alt.Chart | alt.LayerChart:
+    *,
+    free_peak_only: bool = True,
+) -> go.Figure:
     scale = _scale(denominator, units)
-    ticks = plots.MONTH_AXIS if interval is None else plots.TIME_AXIS
     if interval is None:
         bars = _monthly_bars(bars)
-    if metric == "base_cost_free":
-        peaks = []
+    if metric == "base_cost_free" and free_peak_only:
+        peaks: list[dict[str, Any]] = []
         segment, last = 0, None
         for stamp, *values in bars:
             if last is None or _bucket_end(last, interval) != stamp:
@@ -510,126 +522,80 @@ def period_chart(
                 }
             )
         bucket = "месяц" if interval is None else "день" if interval == DAY_MS else "час"
-        chart = (
-            alt.Chart(pd.DataFrame(peaks))
-            .mark_bar(color="#21699b", clip=True)
-            .encode(
-                x=alt.X("start:T", title="Интервал (UTC)", scale=alt.Scale(type="utc"), axis=ticks),
-                x2="end:T",
-                y=alt.Y(
-                    "H:Q",
-                    title="% от пика spent периода" if units == "pct" else UNITS[units],
-                    scale=alt.Scale(zero=True, padding=14),
-                ),
-                tooltip=[
-                    alt.Tooltip("utc:N", title="Интервал UTC"),
-                    alt.Tooltip("H:Q", title="Максимум", format=",.15~g"),
-                ],
-            )
+        chart = plots.figure(
+            height=315,
+            title=f"base_cost_free · максимум за {bucket}",
+            x_title="Интервал UTC",
+            y_title="% от пика spent периода" if units == "pct" else UNITS[units],
         )
-        return plots.interactive(
+        plots.add_series(
             chart,
-            "middle",
-            "H",
-            zoom=True,
-            exact=[Fraction(row[2]) for row in bars],
-            interval_ms=interval,
-        ).properties(title=f"base_cost_free · максимум за {bucket}", height=315)
+            [p["middle"] for p in peaks],
+            [p["H"] for p in peaks],
+            name="Максимум",
+            color="#21699b",
+            kind="bar",
+            showlegend=False,
+            exact=[Fraction(row[2]) * scale for row in bars],
+            labels=[p["utc"] for p in peaks],
+            segments=[p["segment"] for p in peaks],
+        )
+        chart.data[0].width = [(p["end"] - p["start"]).total_seconds() * 1000 for p in peaks]
+        return chart
+    axis = "Месяц UTC" if interval is None else "Интервал UTC"
+    name = "% от пика spent периода" if units == "pct" else UNITS[units]
+    intervals = [(max(start, row[0]), min(_bucket_end(row[0], interval), end)) for row in bars]
+    if metric != "pnl_change":
+        chart = plots.figure(height=315, title=MONEY[metric], x_title=axis, y_title=name)
+        hover = {None: "%Y-%m UTC", HOUR: "%Y-%m-%d %H:00 UTC"}
+        chart.update_xaxes(hoverformat=hover.get(interval, "%d.%m.%Y UTC"))
+        ohlc_lines(chart, intervals, {metric: [_scaled_ohlc(row[1:], scale) for row in bars]})
+        return chart
+
+    # A change is a single signed result for the bucket. Keep the intraday
+    # range in the tooltip without adding more traces over the daily bars.
     records: list[dict[str, Any]] = []
     exact = []
-    changes = metric == "pnl_change"
-    segment = 0
-    last = None
-    for stamp, *values in bars:
+    for (_, *values), (start_ms, end_ms) in zip(bars, intervals, strict=True):
         opening, high, low, close = _scaled_ohlc(values, scale)
-        if last is None or _bucket_end(last, interval) != stamp:
-            segment += 1
-            if interval is not None and not changes:
-                # The first observed opening anchors the first displayed step.
-                first = datetime.fromtimestamp(max(start, stamp) / 1000, UTC)
-                records.append(
-                    {
-                        "time": first,
-                        "utc": f"Начало · {first:%Y-%m-%d %H:%M}",
-                        "C": opening,
-                        "segment": segment,
-                    }
-                )
-                exact.append(Fraction(values[0]))
-        instant = stamp if interval is None else min(_bucket_end(stamp, interval), end)
-        timestamp = datetime.fromtimestamp(instant / 1000, UTC)
-        exact.append(Fraction(values[-1]))
+        left = datetime.fromtimestamp(start_ms / 1000, UTC)
+        right = datetime.fromtimestamp(end_ms / 1000, UTC)
+        exact.append(Fraction(values[-1]) * scale)
         record: dict[str, Any] = dict(
-            time=timestamp,
-            utc=timestamp.strftime("%Y-%m"),
-            segment=segment,
+            time=left + (right - left) / 2,
+            utc=f"{left:%Y-%m-%d %H:%M} — {right:%Y-%m-%d %H:%M}",
             O=opening,
             C=close,
             H=high,
             L=low,
         )
-        if interval is not None:
-            left = datetime.fromtimestamp(max(start, stamp) / 1000, UTC)
-            record["utc"] = f"{left:%Y-%m-%d %H:%M} — {timestamp:%Y-%m-%d %H:%M}"
-            if changes:
-                record.update(start=left, end=timestamp, time=left + (timestamp - left) / 2)
         records.append(record)
-        last = stamp
-    if changes:
-        title = "Чистый PnL за час" if interval == HOUR else "Чистый PnL за день"
-    else:
-        title = MONEY[metric]
-    name = "% от пика spent периода" if units == "pct" else UNITS[units]
-    axis = "Месяц UTC" if interval is None else "Интервал UTC"
-    base = alt.Chart(pd.DataFrame(records)).encode(
-        x=alt.X("time:T", title=axis, scale=alt.Scale(type="utc", padding=14), axis=ticks),
-        detail="segment:N",
-        tooltip=[
-            alt.Tooltip("utc:N", title=axis),
-            alt.Tooltip("O:Q", title="На начало", format=",.15~g"),
-            alt.Tooltip("L:Q", title="Минимум", format=",.15~g"),
-            alt.Tooltip("H:Q", title="Максимум", format=",.15~g"),
-            alt.Tooltip(
-                "C:Q", title="За интервал" if changes else "Значение в точке", format=",.15~g"
-            ),
-        ],
+    title = "Общий PnL за час" if interval == HOUR else "Общий PnL за день"
+    chart = plots.figure(height=315, title=title, x_title=axis, y_title=name)
+    if interval == 60_000:
+        plots.minute_axis(chart, start, end)
+    plots.add_series(
+        chart,
+        [r["time"] for r in records],
+        [r["C"] for r in records],
+        name=title,
+        color="#21699b",
+        kind="bar",
+        exact=exact,
+        showlegend=False,
     )
-    y = alt.Y("C:Q", title=name, scale=alt.Scale(zero=changes, padding=14))
-    if changes:
-        plot = base.mark_bar(orient="vertical", clip=True).encode(
-            x=alt.X("start:T", title=axis, scale=alt.Scale(type="utc", padding=14), axis=ticks),
-            x2="end:T",
-            y=y,
-            y2=alt.datum(0),
-            color=alt.condition("datum.C >= 0", alt.value("#17875d"), alt.value("#c74343")),
-        )
-    else:
-        plot = base.mark_line(
-            point=len(bars) == 1 or segment > 1,
-            color="#21699b",
-            clip=True,
-        ).encode(y=y, order="time:T")
-    # Preserve both ends of the range even if the balance returned to its opening
-    # value. The order and times of these two extrema are unknown within the bar.
-    cap_size: int | alt.ExprRef = 8
-    if interval:
-        cap_size = alt.ExprRef(expr=f"clamp(width * {interval} / max(1, span(domain('x'))), 1, 8)")
-    ranges = [
-        base.mark_rule(color="#8497ab", strokeWidth=2, opacity=0.6, clip=True).encode(
-            y="L:Q", y2="H:Q"
-        ),
-        *[
-            base.mark_tick(
-                orient="horizontal", size=cap_size, thickness=2, color=color, clip=True
-            ).encode(
-                y=field, opacity=alt.condition("datum.H > datum.L", alt.value(1), alt.value(0))
-            )
-            for field, color in (("L:Q", plots.LOW), ("H:Q", plots.HIGH))
-        ],
-    ]
-    return plots.interactive(
-        plot, "time", "C", extras=ranges, zoom=True, exact=exact, interval_ms=interval
-    ).properties(title=title, height=315)
+    trace = chart.data[0]
+    trace.marker.color = ["#17875d" if row["C"] >= 0 else "#c74343" for row in records]
+    trace.width = [hi - lo for lo, hi in intervals]
+    # Hover values stay in the selected units when the display is logarithmic.
+    fields = ["utc", "O", "L", "H", "C"]
+    trace.customdata = [[row[f] for f in fields] for row in records]
+    trace.hovertemplate = (
+        "%{customdata[0]}<br>На начало %{customdata[1]:,.15~g}"
+        "<br>Минимум %{customdata[2]:,.15~g}<br>Максимум %{customdata[3]:,.15~g}"
+        "<br>Значение %{customdata[4]:,.15~g}<extra></extra>"
+    )
+    return chart
 
 
 def chart_windows(start_ms: int, end_ms: int) -> dict[str, tuple[int, int]]:
@@ -767,7 +733,6 @@ def financial_charts(
     if lo >= hi:
         primary.info("За выбранный период у этой биржи нет наблюдений.")
         return
-    scope_start = lo
     if timeframe == "hour":
         windows = chart_windows(lo, hi)
         if 1 < len(windows) <= 12:
@@ -810,7 +775,7 @@ def financial_charts(
             )
             if selected_day is not None:
                 lo, hi = max(lo, selected_day * DAY_MS), min(hi, (selected_day + 1) * DAY_MS)
-    interval_charts(primary, bars, units, denominator, lo, hi, step_ms, scope_start, timeframe)
+    interval_charts(primary, bars, units, denominator, lo, hi, step_ms, timeframe)
 
 
 def interval_charts(
@@ -821,35 +786,68 @@ def interval_charts(
     lo: int,
     hi: int,
     step_ms: int,
-    scope_start: int,
     timeframe: str,
     *,
     daily_only: bool = False,
+    free_layers: dict[str, Any] | None = None,
+    edges: frozenset[str] = ALL_EDGES,
+    signals: Sequence[go.Scatter] = (),
+    profit_charts: Callable[[], None] | None = None,
 ) -> None:
     """Chart exact intervals with the same axes and extrema in both viewers."""
     visible = [(t, values) for t, values in bars if t + step_ms > lo and t < hi]
-    series = {
-        metric: [(stamp, *values[i]) for stamp, values in visible]
-        for i, metric in enumerate(BAR_METRICS)
-    }
-    finest = "1 день" if daily_only else "1 час"
-    within = "дня" if daily_only else "часа"
-    primary.caption(
-        f"Самый мелкий интервал — {finest}. Наведите курсор для просмотра начала, минимума, "
-        "максимума и конца интервала. Оранжевая черта отмечает максимум, фиолетовая — минимум. "
-        f"Точное время экстремумов внутри {within} не сохранено. Колёсико меняет масштаб."
-    )
-    primary.caption(
-        "Для base_cost_free показан только максимум за выбранный интервал. "
-        + (
-            "Знаменатель процентов — пик spent выбранного портфеля или биржи за период."
-            if units == "pct"
-            else ""
+    if not daily_only:
+        primary.caption(
+            "Точки интервала соединены в условном порядке начало → максимум → минимум → конец. "
+            "Точное время экстремумов неизвестно. " + plots.ZOOM_HINT
         )
-    )
+        primary.caption("Для base_cost_free показан только максимум за выбранный интервал.")
+    if units == "pct":
+        primary.caption(
+            "Проценты рассчитаны от пика spent выбранного портфеля или биржи за период."
+        )
     for metric in (*PRIMARY_CHARTS, *(k for k in SPOT_BALANCES if k != "spent")):
-        if metric == "quote_total":
+        if metric == "quote_total" and edges:
             primary.subheader("Балансы", anchor="balances")
-        interval = None if timeframe == "month" else step_ms
-        chart = period_chart(series[metric], metric, denominator, units, lo, hi, interval)
-        primary.altair_chart(chart, width="stretch")
+        if daily_only:
+            if edges:
+                daily = balance_chart(
+                    visible,
+                    Fraction(0),
+                    denominator,
+                    units,
+                    metric=metric,
+                    edges=edges,
+                    signals=signals,
+                    step_ms=step_ms,
+                    free_layers=free_layers,
+                ).update_layout(title=MONEY[metric])
+                if note := daily.layout.meta.get("freeCaption"):
+                    primary.caption(note)
+                plots.numeric_chart(
+                    daily,
+                    f"daily_{metric}",
+                    MONEY[metric],
+                    container=primary,
+                )
+        else:
+            i = BAR_METRICS.index(metric)
+            chart = period_chart(
+                [(stamp, *values[i]) for stamp, values in visible],
+                metric,
+                denominator,
+                units,
+                lo,
+                hi,
+                None if timeframe == "month" else step_ms,
+                free_peak_only=True,
+            )
+            plots.numeric_chart(
+                chart,
+                f"interval_{metric}",
+                MONEY[metric],
+                container=primary,
+            )
+        if metric == "rp" and profit_charts is not None:
+            with primary:
+                profit_charts()

@@ -970,6 +970,12 @@ def _identity(
         "scripts/research_sweep_verify.py",
         "scripts/research_sweep_recovery.py",
         "scripts/research_sweep_statistics.py",
+        "src/grid/instruments.py",
+        "src/grid/instrument_policy.json",
+        "cpp/backtest/instrument_policy.hpp",
+        "cpp/backtest/instrument_policy.cpp",
+        "cpp/backtest/instrument_policy_data.hpp.in",
+        "cpp/backtest/sweep_selection_features.cpp",
         "cpp/backtest/sweep.cpp",
         "cpp/backtest/sweep_balance_scope.inc",
         "cpp/backtest/sweep_balance_observer.inc",
@@ -1290,6 +1296,17 @@ def check_balance_summary(row: dict[str, Any]) -> None:
     scopes = [balances["total"], *balances["venues"]]
     if [s.get("venue") for s in scopes] != [s.get("venue") for s in sources]:
         raise ValueError("balance scope mismatch")
+    # Older frames do not retain simultaneous BUY reserves. A new frame
+    # must supply the whole distribution summary on every scope.
+    committed_fields = {
+        "committed_max",
+        "committed_median",
+        "committed_mean",
+        "rp_30d_over_committed_peak_pct",
+        "rp_30d_over_committed_median_pct",
+        "rp_30d_over_committed_mean_pct",
+    }
+    committed = any(not committed_fields.isdisjoint(s) for s in scopes)
     additive = (
         "capital",
         "quote_total",
@@ -1339,10 +1356,17 @@ def check_balance_summary(row: dict[str, Any]) -> None:
 
         if optional("rp_30d") != rp_30d:
             raise ValueError("invalid realized profit normalized to 30 days")
-        for suffix, field in (
-            ("peak", "spent_max"),
-            ("median", "spent_median"),
-            ("mean", "spent_mean"),
+        if committed and not committed_fields.issubset(scope):
+            raise ValueError("incomplete committed capital statistics")
+        committed_peak = optional("committed_max") if committed else None
+        if committed and (
+            committed_peak is None or committed_peak < money["spent"] + money["quote_used"]
+        ):
+            raise ValueError("invalid committed capital peak")
+        for suffix, field, combined in (
+            ("peak", "spent_max", "committed_max"),
+            ("median", "spent_median", "committed_median"),
+            ("mean", "spent_mean", "committed_mean"),
         ):
             denominator = optional(field)
             if field != "spent_max" and (
@@ -1354,6 +1378,17 @@ def check_balance_summary(row: dict[str, Any]) -> None:
             expected = 100 * rp_30d / denominator if denominator and rp_30d is not None else None
             if optional(f"rp_30d_over_{suffix}_pct") != expected:
                 raise ValueError(f"invalid 30-day realized return over {suffix} spent")
+            if committed_peak is not None:
+                amount = optional(combined)
+                if (amount is None) != (denominator is None) or (
+                    amount is not None
+                    and denominator is not None
+                    and not denominator <= amount <= committed_peak
+                ):
+                    raise ValueError("invalid simultaneous committed capital")
+                expected = 100 * rp_30d / amount if amount and rp_30d is not None else None
+                if optional(f"rp_30d_over_committed_{suffix}_pct") != expected:
+                    raise ValueError(f"invalid 30-day return over {suffix} committed capital")
     if any(Fraction(scopes[0][key]) != value for key, value in sums.items()):
         raise ValueError("portfolio balance differs from the sum of venue balances")
 

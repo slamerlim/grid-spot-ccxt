@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import stat
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -17,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from grid.instruments import instrument_exclusion
 from scripts.backtest_legacy_n import ArchiveCatalog
 from scripts.module1_selection.audit import RECORD, row_errors
 from scripts.module1_verify_sources import identity, utc_ms
@@ -24,7 +24,6 @@ from scripts.module1_verify_sources import identity, utc_ms
 MAX_SOURCES = 64  # The current C++ replay parser has the same bound.
 MINUTE_MS = 60_000
 CHUNK_ROWS = 65_536
-SUSPECT_LEVERAGED = re.compile(r"(?:[235][LS]|BULL|BEAR|UP|DOWN)$", re.I)
 SOURCE_STATUS = "UNVERIFIED SOURCE / ASSUMPTION-BASED"
 
 
@@ -146,7 +145,7 @@ def build_manifest(
         base, separator, quote = market.partition("/")
         if not separator or quote != common_quote:
             raise ValueError("Current engine requires one common quote currency per run")
-        if SUSPECT_LEVERAGED.search(base):
+        if instrument_exclusion(venue, base):
             raise ValueError(f"Likely leveraged token is outside spot-only research: {key}")
         if (
             filename != f"{venue}_{quote}_{base}.bin"

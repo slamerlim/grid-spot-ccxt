@@ -1,0 +1,162 @@
+{
+  "schema": "grid-python-runtime-v1",
+  "mode": "paper",
+  "live_enabled": false,
+  "venues": [
+    {
+      "id": "okx",
+      "account": "paper-okx",
+      "allocated_usdt": "0",
+      "requests_per_second": 20,
+      "request_weights": {
+        "account": 2,
+        "history": 2
+      }
+    },
+    {
+      "id": "htx",
+      "account": "paper-htx",
+      "allocated_usdt": "0",
+      "requests_per_second": 20,
+      "request_weights": {
+        "account": 2,
+        "history": 2
+      }
+    },
+    {
+      "id": "gate",
+      "account": "paper-gate",
+      "allocated_usdt": "0",
+      "requests_per_second": 20,
+      "request_weights": {
+        "account": 2,
+        "history": 2
+      }
+    },
+    {
+      "id": "xt",
+      "account": "paper-xt",
+      "allocated_usdt": "0",
+      "requests_per_second": 20,
+      "request_weights": {
+        "account": 2,
+        "history": 2
+      }
+    },
+    {
+      "id": "bingx",
+      "account": "paper-bingx",
+      "allocated_usdt": "0",
+      "requests_per_second": 20,
+      "request_weights": {
+        "account": 2,
+        "history": 2
+      }
+    },
+    {
+      "id": "kucoin",
+      "account": "paper-kucoin",
+      "allocated_usdt": "0",
+      "requests_per_second": 20,
+      "request_weights": {
+        "account": 2,
+        "history": 2
+      }
+    },
+    {
+      "id": "bitfinex",
+      "account": "paper-bitfinex",
+      "allocated_usdt": "0",
+      "requests_per_second": 20,
+      "request_weights": {
+        "account": 2,
+        "history": 2
+      }
+    }
+  ],
+  "max_markets": 20000,
+  "max_active_allocations": 1000,
+  "max_pending_commands": 20000,
+  "max_quote_per_symbol": "10000",
+  "max_spread": "0.02",
+  "book_age_ms": 60000,
+  "rules_age_ms": 86400000,
+  "max_replacements": 1000,
+  "paper_buy_fee": {
+    "currency": "QUOTE",
+    "rate": "0.002",
+    "increment": "0.00000001",
+    "max_settlements": 64
+  },
+  "paper_sell_fee": {
+    "currency": "QUOTE",
+    "rate": "0.002",
+    "increment": "0.00000001",
+    "max_settlements": 64
+  },
+  "supervision": {
+    "exit_timeout_ms": 120000,
+    "max_exit_deviation": "0.02",
+    "account_age_ms": 30000,
+    "backup_interval_ms": 3600000
+  },
+  "profile": {
+    "configuration": {
+      "equity_tp_v1": true,
+      "exchange_tp_pct": "5.0",
+      "global_tp_pct": "3",
+      "grid_depth_pct": "60",
+      "id": "P12-C02-buy5-eqb-base-sell8",
+      "independent_minute_tp_cycles_v1": true,
+      "mr_v1": {
+        "cap_reentry": true,
+        "carry_gaps": true,
+        "confirm_minutes": 15,
+        "lift_open_grid": true,
+        "listing_study_v1": {
+          "ceiling": 5,
+          "rating": "base",
+          "smooth": true,
+          "source": "eqb"
+        },
+        "local_tp": "fixed",
+        "lower_entry": true,
+        "sigma_days": 90,
+        "spacing": "narrow9",
+        "trail_minimum": true,
+        "trail_minutes": 5
+      },
+      "portfolio_selection_v1": {
+        "one_per_venue": true,
+        "score": "protected",
+        "top_k": 220,
+        "weight": "fixed"
+      },
+      "prepost_full_grid_v1": true,
+      "record_portfolio_phases_v1": true,
+      "step_pct": "3.0",
+      "tp_freshness_v1": "portfolio",
+      "tp_pct": "8.0"
+    },
+    "strategy_plan_options": {
+      "execution_model": "limit_orders_v1",
+      "grid_buy_policy_v2": "skip",
+      "matrix_kind": "aggregate_tp_v1",
+      "observed_bars_v1": true,
+      "release_closed_pairs_on_global_tp_v1": true,
+      "release_closed_pairs_on_venue_tp_v1": true,
+      "reprice_sell_on_new_minute_v1": true,
+      "reprice_sell_on_scope_tp_v1": true,
+      "selection_review_minutes": 60,
+      "all_quote_listings_v1": true,
+      "listing_days_v1": 30
+    },
+    "live_enabled": false,
+    "note": "Paper C02 with all-quote listing counts, spot USDT orders, fixed 8% local TP and current executable portfolio marks. Set each venue's paper allocation for funded simulation.",
+    "provenance": {
+      "study": "equity-listing-20261230-w1",
+      "study_sha256": "a2f557efbf2caa2364a453968ad2bc6e7f6bef9a04f7cf0983b2d8dd2b41bbae",
+      "research_tp_freshness_v1": "last_known_capped"
+    }
+  }
+}

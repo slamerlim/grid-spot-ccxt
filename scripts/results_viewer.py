@@ -12,15 +12,25 @@ from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlencode
 
-import altair as alt
 import pandas as pd  # type: ignore[import-untyped]
+import plotly.graph_objects as go  # type: ignore[import-untyped]
 import streamlit as st
 
-from scripts import research_sweep as runner
-from scripts import results_charts as plots
-from scripts import results_shortlist as shortlist
-from scripts import results_viewer_data as data
-from scripts import results_viewer_jobs as jobs
+# Concurrent tabs can evict each other's modules during a Streamlit hot reload.
+# Retry only bootstrap imports once, before any UI or data processing starts.
+for _attempt in range(2):
+    try:
+        from scripts import research_sweep as runner
+        from scripts import results_charts as plots
+        from scripts import results_shortlist as shortlist
+        from scripts import results_viewer_data as data
+        from scripts import results_viewer_jobs as jobs
+
+        break
+    except (ImportError, KeyError, AttributeError):
+        if _attempt:
+            raise
+        time.sleep(0.5)
 
 DEFAULT_PUBLICATION = Path(
     "/opt/grid-runs/results-viewer-ssh/flat-hour-20261122-0435/final-publication.json"
@@ -103,13 +113,14 @@ MAIN_TABLE_DOUBLE_CLICK = st.components.v2.component(
     "grid_native_table_double_click_v1", js=MAIN_TABLE_DOUBLE_CLICK_JS
 )
 METHODS = """
-**PnL, %** показывает чистый результат после комиссий относительно максимальной
-одновременной стоимости открытых покупок (пика spent). Месячный процент использует
+**Общий PnL** показывает изменение Equity после комиссий с учётом открытых позиций.
+Для расчёта процента делим его на максимальную одновременную стоимость открытых
+покупок (пик spent) и умножаем на 100. Месячный процент использует
 PnL и пик spent того же месяца. Накопленный процент в месячной таблице использует
 PnL и пик spent с начала истории по конец месяца. Стартовый депозит не задавался.
 При нулевом пике процент не определён.
 
-**Максимальная просадка, %** показывает наибольшее отставание чистого PnL от его
+**Максимальная просадка, %** показывает наибольшее отставание общего PnL от его
 исторического максимума относительно пика spent за рассматриваемый период.
 Для месячной просадки исторический максимум PnL переносится между месяцами.
 Подробный расчёт учитывает все точки O/H/L/C и общие продажи до сокращения графика.
@@ -121,7 +132,7 @@ PnL и пик spent с начала истории по конец месяца.
 среднее двух центральных значений. Медианы охватывают всю историю выбранной области.
 Месячные просадки появляются после подробного расчёта конфигурации.
 
-**Sharpe и Sortino** используют месячные изменения чистого PnL за полные месяцы UTC.
+**Sharpe и Sortino** используют месячные изменения общего PnL за полные месяцы UTC.
 Для Sharpe среднее делится на выборочное стандартное отклонение. Для Sortino
 среднее делится на корень из суммы квадратов отрицательных изменений, поделённой
 на число всех месяцев выборки. Годовой множитель — √12, безрисковая ставка
@@ -208,39 +219,28 @@ def column_config(
 
 def monthly_chart(
     rows: list[data.Row], keys: tuple[str, ...], title: str, *, bars: bool = False
-) -> alt.LayerChart:
-    records = [
-        {
-            "month": row["month"],
-            "series": data.BY_KEY[key].label,
-            "value": row.get(key),
-        }
-        for row in rows
-        for key in keys
-    ]
+) -> go.Figure:
     months = [str(row["month"]) for row in rows]
-    ticks = list(dict.fromkeys([*months[:: max(1, len(months) // 8)], *months[-1:]]))
-    chart = alt.Chart(pd.DataFrame(records)).encode(
-        x=alt.X(
-            "month:O", title="Месяц (UTC)", sort=None, axis=alt.Axis(values=ticks, labelAngle=-45)
-        ),
-        y=alt.Y("value:Q", title=None, scale=alt.Scale(padding=14)),
-        color=alt.Color("series:N", title=None, legend=alt.Legend(orient="bottom")),
-        tooltip=[
-            alt.Tooltip("month:O", title="Месяц (UTC)"),
-            alt.Tooltip("series:N", title="Показатель"),
-            alt.Tooltip("value:Q", title="Значение", format=",.15~g"),
-        ],
-    )
-    if bars:
-        chart = chart.mark_bar().encode(
-            color=alt.condition(alt.datum.value >= 0, alt.value("#17875d"), alt.value("#c74343"))
+    fig = plots.figure(height=320, x_title="Месяц (UTC)", title=title)
+    fig.update_xaxes(type="category", categoryorder="array", categoryarray=months, tickangle=-45)
+    for key in keys:
+        exact = [Fraction(v) if (v := row.get(key)) is not None else None for row in rows]
+        plots.add_series(
+            fig,
+            months,
+            [float(v) if v is not None else None for v in exact],
+            name=data.BY_KEY[key].label,
+            kind="bar" if bars else "line",
+            exact=exact,
+            labels=months,
+            showlegend=len(keys) > 1,
         )
-    else:
-        chart = chart.mark_line(point=True, invalid="break-paths-show-domains")
-    return plots.interactive(chart, "month", "value", series="series").properties(
-        title=title, height=280
-    )
+        if bars:
+            colors = ["#c74343" if v is not None and v < 0 else "#17875d" for v in exact]
+            fig.update_traces(
+                marker_color=colors, selector={"type": "bar", "name": data.BY_KEY[key].label}
+            )
+    return fig
 
 
 def open_double_clicked_configuration(
@@ -554,7 +554,7 @@ def detail_progress(path: str, identity: Any, config_id: str) -> None:
 
 def trajectory_chart(
     rows: list[dict[str, Any]], kind: str, title: str, peak_spent: Fraction
-) -> alt.LayerChart:
+) -> go.Figure:
     records = []
     for row in rows:
         fields = (
@@ -580,29 +580,17 @@ def trajectory_chart(
     points = pd.DataFrame(records).drop_duplicates("order").sort_values("order")
     points["time"] = pd.to_datetime(points["time"], unit="ms", utc=True)
     points["utc"] = points["time"].dt.strftime("%Y-%m-%d %H:%M:%S.%f").str[:-3]
-    return plots.interactive(
-        alt.Chart(points)
-        .mark_line(clip=True)
-        .encode(
-            x=alt.X(
-                "time:T",
-                title="Месяц (UTC)",
-                axis=plots.MONTH_AXIS,
-                scale=alt.Scale(type="utc", padding=14),
-            ),
-            y=alt.Y(
-                "value:Q", title="Доля пика spent за всю историю, %", scale=alt.Scale(padding=14)
-            ),
-            order="order:Q",
-            tooltip=[
-                alt.Tooltip("utc:N", title="Время UTC"),
-                alt.Tooltip("value:Q", title="Доля пика spent за всю историю, %", format=",.15~g"),
-            ],
-        ),
-        "time",
-        "value",
-        zoom=True,
-    ).properties(title=title, height=280)
+    fig = plots.figure(height=340, title=title, y_title="Доля пика spent за всю историю, %")
+    plots.add_series(
+        fig,
+        points["time"].tolist(),
+        points["value"].astype(float).tolist(),
+        name=title,
+        exact=points["value"].tolist(),
+        labels=points["utc"].tolist(),
+        showlegend=False,
+    )
+    return fig
 
 
 def configuration_body(path: str, identity: Any, config_id: str) -> None:
@@ -657,7 +645,7 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
     )
     selected = overall[tuple(monthly).index(venue)]
     show_medians(selected)
-    st.caption(f"PnL / пик spent за всю историю {metric_text(selected['return_pct'], ' %')}.")
+    st.caption(f"Общий PnL / пик spent за всю историю {metric_text(selected['return_pct'], ' %')}.")
     detail_progress(path, identity, config_id)
     intent = st.session_state.get("confirm_detail_intent")
     if intent and intent["config_id"] == config_id:
@@ -678,7 +666,7 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
             )
             if points and any(value is not None for _, value in points):
                 st.markdown("**Equity · накопленный чистый результат, %**")
-                st.altair_chart(equity_chart({"Архивный прогон": points}), width="stretch")
+                plots.draw_chart(equity_chart({"Архивный прогон": points}))
                 st.caption(
                     "Старт — 0%. Каждая точка показывает накопленный результат с комиссиями "
                     "и переоценкой открытых позиций на последнее наблюдение месяца. База всех "
@@ -692,7 +680,7 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
                 if key in rows[0]
             ]
             st.caption(
-                f"{len(rows)} месяцев. PnL показан в процентах от пика spent. "
+                f"{len(rows)} месяцев. Общий PnL показан в процентах от пика spent. "
                 "Sharpe и Sortino накоплены до конца месяца. Неполные месяцы отмечены в таблице."
             )
             st.dataframe(
@@ -706,10 +694,10 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
             charts: tuple[tuple[tuple[str, ...], str, bool], ...] = (
                 (
                     ("cumulative_return_pct",),
-                    "Накопленный PnL / пик spent к концу месяца, %",
+                    "Общий PnL с начала периода / пик spent к концу месяца, %",
                     False,
                 ),
-                (("return_pct",), "PnL месяца / пик spent месяца, %", True),
+                (("return_pct",), "Общий PnL за месяц / пик spent месяца, %", True),
                 (("sharpe", "sortino"), "Накопленные Sharpe / Sortino", False),
             )
             if detailed is not None:
@@ -721,9 +709,7 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
                     st.columns(min(2, len(charts) - start)), charts[start : start + 2], strict=True
                 ):
                     with container:
-                        st.altair_chart(
-                            monthly_chart(rows, keys, title, bars=bars), width="stretch", height=320
-                        )
+                        plots.draw_chart(monthly_chart(rows, keys, title, bars=bars))
             if receipt is not None:
                 scope = "all" if venue == "total" else "venue:" + venue
                 series = detail_rows(receipt["result_dir"], "series", scope, stamps)
@@ -736,13 +722,11 @@ def configuration_body(path: str, identity: Any, config_id: str) -> None:
                     st.info("Пик spent равен нулю. Проценты для траектории не определены.")
                 elif series:
                     for kind, title in (
-                        ("pnl", "Чистый накопленный PnL"),
+                        ("pnl", "Общий PnL с начала периода"),
                         ("spent", "Стоимость открытых покупок — spent"),
                         ("dd", "Текущая просадка от исторического максимума PnL"),
                     ):
-                        st.altair_chart(
-                            trajectory_chart(series, kind, title, peak), width="stretch", height=340
-                        )
+                        plots.draw_chart(trajectory_chart(series, kind, title, peak))
     with total_tab:
         columns = ["scope", *(key for key in ARCHIVE_RATIOS if key in first)]
         st.dataframe(
@@ -798,7 +782,7 @@ def show_leaders(rows: list[data.Row]) -> None:
             st.metric(f"{title} · {row['id']}", metric_text(row["return_pct"], " %"))
             show_leader_shortcut(row, f"return_pct_leader_{title}_{row['id']}")
     st.caption(
-        "Сравнение по чистому PnL / пик spent портфеля за всю историю. "
+        "Сравнение по общему PnL / пик spent портфеля за всю историю. "
         "Учитываются все конфигурации с определённым процентом."
     )
 
@@ -1081,7 +1065,7 @@ def shortlist_page(path: Path) -> None:
         st.info("В выбранном периоде у этой биржи нет наблюдений.")
         return
     st.write(
-        "PnL показан в процентах от пика одновременно вложенных средств (spent) "
+        "Общий PnL показан в процентах от пика одновременно вложенных средств (spent) "
         "за выбранный период. Для месячной медианы у каждого месяца свой пик."
     )
     st.caption(
@@ -1142,10 +1126,16 @@ def accounting_rows(
     scope: str,
     units: str,
 ) -> list[data.Row]:
-    from scripts.results_accounting import base_free_peak, base_free_peaks, display_rows
+    from scripts.results_accounting import (
+        base_free_peak,
+        base_free_peaks,
+        display_rows,
+        window_months,
+    )
     from scripts.results_accounting_view import table_row
 
     pub = accounting_publication(path, stamp)
+    months = window_months(*pub.manifest["window_utc_ms"][period])
     rows: list[data.Row] = []
     for source_group in ("matrix", "shortlist") if group == "all" else (group,):
         if source_group == "shortlist":
@@ -1158,7 +1148,7 @@ def accounting_rows(
                 is not None
             }
         rows.extend(
-            table_row(row, units, peaks.get(row["config_id"]))
+            table_row(row, units, peaks.get(row["config_id"]), months=months)
             for row in display_rows(pub, source_group, period, order, scope)
         )
     return rows
@@ -1181,6 +1171,7 @@ def accounting_card(
     units: str,
     cid: str,
     report: dict[str, Any] | None = None,
+    show_rp: bool = True,
 ) -> None:
     from scripts import results_accounting
     from scripts import results_accounting_view as av
@@ -1197,6 +1188,10 @@ def accounting_card(
         st.error("Этой конфигурации нет в выбранном наборе.")
         return
     st.subheader(f"Конфигурация {cid}")
+    if show_rp:
+        from scripts.results_rp_cards import hourly_panel
+
+        hourly_panel(pub, group, period, order, scope, cid)
     if report is not None:
         profile = next(p for p in report["rows"] if p["id"] == cid)
         if profile["bindings"][order]["trade_hash"] != raw["trade_hash"]:
@@ -1212,7 +1207,8 @@ def accounting_card(
             "остаются в позиции. При замене SELL монеты освобождаются после отмены "
             "и переходят в used после принятия нового ордера."
         )
-    projected = av.table_row(raw, units)
+    months = results_accounting.window_months(*pub.manifest["window_utc_ms"][period])
+    projected = av.table_row(raw, units, months=months)
     detail_cols = [
         k
         for k in dict.fromkeys([*av.profit_columns(units), *fields])
@@ -1220,8 +1216,7 @@ def accounting_card(
     ]
     if raw.get("profit_closed") is None:
         st.caption(
-            "Для этой строки сумма прибыльных закрытий P не подтверждена в архиве. "
-            "Поля P оставлены пустыми."
+            "Сумма прибыльных закрытий RP не подтверждена в архиве. Поля RP оставлены пустыми."
         )
     st.dataframe(
         dataframe([projected], detail_cols, fields),
@@ -1316,7 +1311,9 @@ def accounting_leader_page(pub: Any, initial_order: str = "ohlc") -> None:
 
     from scripts.build_results_gallery import holding_stats
     from scripts.results_gallery_view import nav, order_summary
+    from scripts.results_rp_cards import hourly_panel
 
+    hourly_panel(pub, group, period, order, scope, cid)
     nav()
     rows = {o: dict(pub.row(group, period, o, scope, cid)) for o in orders}
     for row in rows.values():
@@ -1325,11 +1322,20 @@ def accounting_leader_page(pub: Any, initial_order: str = "ohlc") -> None:
         row["monthly_rp_pct"] = annual_rp_per_month(row)
     order_summary(rows, units, scope, annual_control=True)
     st.caption(
-        "Средний RP за год учитывает все 12 месяцев. Просадка показывает наибольшее "
-        "падение чистого накопленного PnL от предыдущего максимума."
+        "Среднемесячный реализованный PnL учитывает все 12 месяцев. "
+        "Просадка показывает наибольшее падение общего PnL от предыдущего максимума."
     )
 
-    accounting_card(pub, group=group, period=period, scope=scope, order=order, units=units, cid=cid)
+    accounting_card(
+        pub,
+        group=group,
+        period=period,
+        scope=scope,
+        order=order,
+        units=units,
+        cid=cid,
+        show_rp=False,
+    )
 
 
 def accounting_page(path: Path) -> None:
@@ -1473,9 +1479,17 @@ def accounting_page(path: Path) -> None:
             )
     with st.expander("Как читать прибыль, spent и резерв"):
         st.write(
-            "P суммирует прибыльные закрытия после комиссий покупки и продажи. "
-            "RP учитывает также убыточные закрытия. Для среднего темпа за 30 дней "
-            "соответствующий результат делится на фактическое число суток и умножается на 30. "
+            "RP — сумма только прибыльных закрытий после комиссий покупки и продажи. "
+            "Реализованный PnL включает также убытки от закрытий. "
+            "При закрытиях на +10 и −4 после комиссий RP равен 10, а реализованный PnL равен 6. "
+            "Общий PnL показывает изменение Equity с учётом открытых позиций."
+        )
+        st.write(
+            "Для расчёта RP за 30 дней делим RP за период на его длительность в сутках "
+            "и умножаем на 30. Среднемесячный реализованный PnL равен реализованному PnL "
+            "за период, делённому на число календарных месяцев."
+        )
+        st.write(
             "Spent — закупочная стоимость открытых позиций без "
             "комиссий. Для среднего и медианы каждая минута, включая нулевые значения, "
             "имеет одинаковый вес. Пик учитывает все состояния, в том числе перед общей "
@@ -1512,7 +1526,7 @@ def accounting_page(path: Path) -> None:
         defaults = [*shortlist_columns, *defaults]
     # Migrate automatic layouts (including sessions that switch between the matrix and shortlist).
     # Preserve the user's own selection of optional columns.
-    old = ["rp", "rp_30d", *av.RP_RATES, "spent_max", "spent_median", "spent_mean", "total_pnl"]
+    old = ["rp", "monthly_rp", *av.RP_RATES, "spent_max", "spent_median", "spent_mean", "total_pnl"]
     previous = st.session_state.get("visible_columns")
     if previous is not None and "base_cost_free" in previous:
         previous = list(
@@ -1533,21 +1547,22 @@ def accounting_page(path: Path) -> None:
         if previous in automatic:
             st.session_state["visible_columns"] = defaults
     all_cols = tuple(fields)
-    optional_cols = tuple(k for k in all_cols if k != "rp_30d")
+    optional_cols = tuple(k for k in all_cols if k != "monthly_rp")
     filtered, visible = table_controls(rows, fields, list(all_cols), optional_cols, tuple(defaults))
     st.caption(
         f"Показано {len(filtered):,} из {len(rows):,}. Двойной клик открывает карточку. "
         "Фильтры и сортировка в боковой панели применяются ко всему набору."
     )
     st.caption(
-        "P учитывает только прибыльные закрытия после комиссий. RP включает также убытки. "
-        "Если в архиве нет подтверждённой суммы прибыльных закрытий, поля P пусты. "
+        "RP учитывает только прибыльные закрытия после обеих комиссий. "
+        "Реализованный PnL учитывает и убыточные закрытия. "
+        "Если в архиве нет подтверждённой суммы прибыльных закрытий, поля RP пусты. "
         "При нулевом знаменателе пустым остаётся соответствующий процент."
     )
     if units == "pct":
         st.caption(
             "Денежные показатели даны в процентах от пика spent за период. Для процентов "
-            "P и RP за 30 дней знаменатель указан в заголовке."
+            "RP за 30 дней и среднемесячного реализованного PnL знаменатель указан в заголовке."
         )
     # Paginate after exact sorting and filtering to bound browser memory for the full matrix.
     size = 250
@@ -1560,15 +1575,15 @@ def accounting_page(path: Path) -> None:
         filtered = filtered[(page - 1) * size : page * size]
     if lead:
         visible = list(dict.fromkeys(["role", *visible]))
-    visible = ["rp_30d", *visible]
+    visible = ["monthly_rp", *visible]
     show_grid(filtered, visible, scope, fields, leader_id=lead, control_id=control, period=period)
     with st.expander("Что означают столбцы таблицы"):
         st.write(
             "Для цели +10% в месяц в десятке смотрите долю месяцев выше порога и долю "
             "прибыльных месяцев в обоих порядках цен. Вклад открытых позиций виден в "
-            "чистом PnL. Для base_cost_free показан максимум по всем часам выбранного периода."
+            "общем PnL. Для base_cost_free показан максимум по всем часам выбранного периода."
             if report is not None
-            else "Для оценки результата смотрите чистый PnL и максимальную просадку. "
+            else "Для оценки результата смотрите общий PnL и максимальную просадку. "
             "Доходность отдельных месяцев показана в карточке конфигурации. "
             "Максимум base_cost_free появляется после подробного расчёта конфигурации."
         )
@@ -1581,9 +1596,10 @@ def accounting_page(path: Path) -> None:
 def main() -> None:
     st.set_option("client.disableDataExport", True)
     st.set_page_config(page_title="GRID — результаты", page_icon="📊", layout="wide")
+    plots.auto_scale(key="grid_chart_scale")
     from scripts.s08_comparison import CONTROL, public_root
 
-    if (public_root() / "current.json").is_file():
+    if not _gallery_only() and (public_root() / "current.json").is_file():
         from scripts.s08_view import comparison_page, control_page
 
         st.navigation(
@@ -1600,9 +1616,16 @@ def main() -> None:
         home_page()
 
 
+def _gallery_only() -> bool:
+    """A compact installation has no legacy matrix or separate control pages."""
+    return bool(os.environ.get("GRID_RESULTS_GALLERY")) and not (
+        os.environ.get("GRID_RESULTS_ACCOUNTING") or os.environ.get("GRID_RESULTS_HOME")
+    )
+
+
 def home_page() -> None:
     if (pointer := os.environ.get("GRID_RESULTS_GALLERY")) and (
-        not st.query_params.get("config") or st.query_params.get("record")
+        _gallery_only() or not st.query_params.get("config") or st.query_params.get("record")
     ):
         from scripts import results_gallery_view
         from scripts.s08_comparison import card_path, public_root
@@ -1729,7 +1752,7 @@ def home_page() -> None:
         "Месячные просадки добавляются после подробного расчёта выбранной конфигурации."
     )
     if period != "overall":
-        st.caption("PnL, % — за выбранный месяц. Sharpe и Sortino накоплены до его конца.")
+        st.caption("Общий PnL, % — за выбранный месяц. Sharpe и Sortino накоплены до его конца.")
     if not visible:
         st.info("Выберите хотя бы один столбец в боковой панели.")
         return

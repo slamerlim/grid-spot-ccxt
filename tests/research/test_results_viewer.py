@@ -424,14 +424,19 @@ def test_monthly_charts_keep_month_axis_and_gaps_without_changing_exact_rows(
         (("sharpe", "sortino"), False),
     ):
         spec = app_module.monthly_chart(months["total"], keys, "Fixture", bars=bars).to_dict()
-        base = spec["layer"][0]
-        assert base["encoding"]["x"]["field"] == "month"
-        assert base["encoding"]["x"]["type"] == "ordinal"
-        if not bars:
-            assert base["mark"]["invalid"] == "break-paths-show-domains"
-        plotted = next(iter(spec["datasets"].values()))
-        if keys == ("sharpe", "sortino"):
-            assert all(row["value"] is None for row in plotted)
+        assert spec["layout"]["xaxis"]["type"] == "category"
+        assert spec["layout"]["xaxis"]["categoryarray"] == list(archive.months)
+        assert spec["layout"]["dragmode"] == "zoom"
+        for key in keys:
+            plotted = next(t for t in spec["data"] if t["name"] == viewer.BY_KEY[key].label)
+            assert plotted["x"] == list(archive.months)
+            if bars:
+                assert plotted["type"] == "bar"
+            else:
+                assert not plotted.get("connectgaps")
+                assert plotted["line"]["width"] == 0.5
+            if key in {"sharpe", "sortino"}:
+                assert plotted["y"] == [None, None]
     assert months == before
 
 
@@ -449,9 +454,9 @@ def test_detail_trajectory_uses_one_scope_peak_for_every_point() -> None:
     }
     chart = app_module.trajectory_chart([interval], "pnl", "PnL", Fraction(10, 3))
     spec = chart.to_dict()
-    (points,) = spec["datasets"].values()
-    assert [point["value"] for point in points] == [20, -10, 40, 10]
-    assert "%" in spec["layer"][0]["encoding"]["y"]["title"]
+    assert spec["data"][0]["y"] == [20, -10, 40, 10]
+    assert spec["data"][0]["line"]["width"] == 0.5
+    assert "%" in spec["layout"]["yaxis"]["title"]["text"]
     assert "USDT" not in str(spec)
 
 
@@ -843,8 +848,9 @@ def test_streamlit_configuration_page_shows_months_and_all_venue_totals(
     for element in (*app.caption, *app.markdown):
         assert "USDT" not in element.value
         assert "PF" not in element.value and "profit factor" not in element.value.lower()
+    assert any("Общий PnL / пик spent за всю историю" in item.value for item in app.caption)
     assert len(app.dataframe[1].value) == 3
-    assert len(app.get("vega_lite_chart")) == 3
+    assert len(app.get("plotly_chart")) == 3
     assert [metric.value for metric in app.metric] == [
         "Недоступно",
         "Ещё не рассчитано",
@@ -864,7 +870,7 @@ def test_detail_permalink_opens_full_page_and_rejects_unknown_id(
     app.query_params["config"] = fixture_row(1)["id"]
     app.run(timeout=20)
     assert not app.exception and len(app.dataframe) == 2 and len(app.metric) == 2
-    assert len(app.get("vega_lite_chart")) == 3
+    assert len(app.get("plotly_chart")) == 3
     assert any(heading.value == fixture_row(1)["id"] for heading in app.subheader)
     assert any("PnL: учтено 0, пропущено 2" in item.value for item in app.caption)
     app.query_params["config"] = "unknown"

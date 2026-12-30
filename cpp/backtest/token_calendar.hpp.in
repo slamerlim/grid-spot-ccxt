@@ -1,0 +1,4 @@
+#pragma once
+namespace grid::sweep {
+inline constexpr char reviewed_calendar[] = R"units(@GRID_TOKEN_CALENDAR@)units";
+}

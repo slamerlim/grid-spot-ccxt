@@ -6,7 +6,6 @@ import hashlib
 import math
 import mmap
 import os
-import re
 import stat
 import struct
 from collections import Counter
@@ -17,6 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 from grid.domain.numbers import DomainError, arithmetic, bounded_int, decimal, identifier
+from grid.instruments import instrument_exclusion
 from grid.research.resources import before_read
 
 RECORD = struct.Struct("<qffff")
@@ -207,7 +207,7 @@ def validate(source: Source, mode: Literal["sequential", "mmap"] = "sequential")
             blockers.append(f"unknown_{name}_provenance")
     if not source.unleveraged_spot:
         blockers.append("unverified_unleveraged_spot")
-    if re.search(r"(?:[235][LS]|BULL|BEAR|UP|DOWN)$", source.symbol.split("/")[0]):
+    if instrument_exclusion(source.venue, source.symbol.split("/")[0]):
         blockers.append("suspicious_leveraged_token_symbol")
     complete = source.offset == 0 and source.count * RECORD.size == before.st_size
     checksum = hasher.hexdigest()

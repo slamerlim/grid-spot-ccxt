@@ -6,8 +6,8 @@ from fractions import Fraction
 from statistics import mean, median
 from typing import Any
 
-import altair as alt
 import pandas as pd  # type: ignore[import-untyped]
+import plotly.graph_objects as go  # type: ignore[import-untyped]
 import streamlit as st
 
 from scripts import results_charts as plots
@@ -166,36 +166,21 @@ def equity_points(
     return points
 
 
-def equity_chart(paths: dict[str, list[tuple[str, Fraction | None]]]) -> alt.LayerChart:
-    chart_rows = [
-        {"month": month, "order": path_label, "point": index, "equity": value}
-        for path_label, points in paths.items()
-        for index, (month, value) in enumerate(points)
-    ]
-    months = list(dict.fromkeys(str(r["month"]) for r in chart_rows))
-    # Keep every observation in the chart and tooltip; thin only the axis labels.
-    ticks = list(dict.fromkeys([*months[:: max(1, (len(months) + 11) // 12)], *months[-1:]]))
-    chart = (
-        alt.Chart(pd.DataFrame(chart_rows))
-        .mark_line(point=True, invalid="break-paths-show-domains")
-        .encode(
-            x=alt.X(
-                "month:O",
-                title="Месяц (UTC)",
-                sort=months,
-                axis=alt.Axis(values=ticks, labelAngle=-35),
-            ),
-            y=alt.Y("equity:Q", title="Изменение Equity, %", scale=alt.Scale(padding=14)),
-            color=alt.Color("order:N", title="Порядок цен", sort=list(paths)),
-            order="point:Q",
-            tooltip=[
-                alt.Tooltip("month:O", title="Месяц (UTC)"),
-                alt.Tooltip("order:N", title="Порядок цен"),
-                alt.Tooltip("equity:Q", title="Изменение Equity, %", format=".4f"),
-            ],
+def equity_chart(paths: dict[str, list[tuple[str, Fraction | None]]]) -> go.Figure:
+    fig = plots.figure(height=300, x_title="Месяц (UTC)", y_title="Изменение Equity, %")
+    months = list(dict.fromkeys(month for points in paths.values() for month, _ in points))
+    fig.update_xaxes(type="category", categoryorder="array", categoryarray=months, tickangle=-35)
+    for label, points in paths.items():
+        dates = [month for month, _ in points]
+        plots.add_series(
+            fig,
+            dates,
+            [float(v) if v is not None else None for _, v in points],
+            name=label,
+            exact=[v for _, v in points],
+            labels=dates,
         )
-    )
-    return plots.interactive(chart, "month", "equity", series="order").properties(height=300)
+    return fig
 
 
 def show_equity(row: dict[str, Any], scope: str) -> None:
@@ -213,7 +198,7 @@ def show_equity(row: dict[str, Any], scope: str) -> None:
             st.caption(f"{path_label} · нет наблюдений или пик spent за период равен нулю.")
     if not paths:
         return
-    st.altair_chart(equity_chart(paths), width="stretch", key="shortlist_equity")
+    plots.draw_chart(equity_chart(paths), key="shortlist_equity")
     st.caption(
         "Старт — 0% до первой сделки. Каждая следующая точка показывает накопленный чистый PnL "
         "на последнем наблюдении месяца, включая комиссии и переоценку открытых позиций. "
@@ -280,16 +265,23 @@ def show_detail(
     st.dataframe(frame, hide_index=True, width="stretch", key="shortlist_month_table")
     left, right = st.columns(2)
     for column, field in ((left, "return_pct"), (right, "closing_spent_pct")):
-        x, y, series = _label("month"), _label(field), _label("order")
-        chart = alt.Chart(frame[[x, y, series]]).encode(
-            x=alt.X(f"{x}:O", title="Месяц UTC"),
-            y=alt.Y(f"{y}:Q", stack=None, scale=alt.Scale(padding=14)),
-            color=alt.Color(f"{series}:N"),
-        )
-        if months[0]["month"] == months[-1]["month"]:
-            chart = chart.mark_bar().encode(xOffset=f"{series}:N")
-        else:
-            chart = chart.mark_line(point=True, invalid="break-paths-show-domains")
-        exact = [Fraction(m[field]) if m.get(field) is not None else None for m in months]
-        plot = plots.interactive(chart, x, y, series=series, exact=exact)
-        column.altair_chart(plot.properties(height=300), width="stretch")
+        fig = plots.figure(height=300, x_title="Месяц UTC", y_title=_label(field))
+        fig.update_xaxes(type="category")
+        fig.update_layout(barmode="group")
+        single = months[0]["month"] == months[-1]["month"]
+        for order, label in ORDERS.items():
+            records = [m for m in months if m["order"] == order]
+            if not records:
+                continue
+            dates = [m["month"] for m in records]
+            exact = [Fraction(m[field]) if m.get(field) is not None else None for m in records]
+            plots.add_series(
+                fig,
+                dates,
+                [float(v) if v is not None else None for v in exact],
+                name=label,
+                kind="bar" if single else "line",
+                exact=exact,
+                labels=dates,
+            )
+        plots.draw_chart(fig, container=column)

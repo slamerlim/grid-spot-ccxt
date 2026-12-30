@@ -238,6 +238,20 @@ def _minimum_review(
     return review, posted
 
 
+def _minimum_buy(rules: Row, price: F) -> F:
+    step = F(rules["amount_tick"])
+    return rounded(max(step, F(rules["min_amount"]), F(rules["min_cost"]) / price), step, True)
+
+
+def _next_buy(ladder: Position, previous: F) -> None:
+    ladder.next_buy(previous)
+    if "max_cost" in ladder.rules:
+        cap = F(ladder.rules["max_cost"])
+        while ladder.buy and ladder.buy * _minimum_buy(ladder.rules, ladder.buy) > cap:
+            # A lower price can fit even when the rounded lot on this level cannot.
+            ladder.next_buy(ladder.buy)
+
+
 def _observe(
     source: Row,
     at: int,
@@ -254,17 +268,13 @@ def _observe(
         price == price_round(price, rules) and mark > 0,
         "off-tick execution or invalid quote",
     )
-    if buy:
-        step = F(rules["amount_tick"])
+    if "max_cost" in rules:
         require(
-            qty
-            == rounded(
-                max(step, F(rules["min_amount"]), F(rules["min_cost"]) / price),
-                step,
-                True,
-            ),
-            "BUY differs from minimum lot",
+            qty * price <= F(rules["max_cost"]),
+            f"{'BUY' if buy else 'SELL'} exceeds max_cost",
         )
+    if buy:
+        require(qty == _minimum_buy(rules, price), "BUY differs from minimum lot")
         require(
             price > mark or (not added and price == price_round(mark, rules, True)),
             "BUY without strict crossing or a legal seed",
@@ -314,11 +324,16 @@ class _Book:
         freshness: str | None = None,
         tp_level: str | None = None,
         exit_cycle: str | None = None,
+        *,
+        prepost: bool = False,
     ) -> None:
         require(
-            buy_policy is None or (buy_policy in ("wait", "skip") and delay),
+            (buy_policy == "skip" and not delay)
+            if prepost
+            else buy_policy in (None, "wait", "skip"),
             "invalid BUY placement policy",
         )
+        self.prepost = prepost
         self.end = end
         self.inspect = inspect
         self.delay = delay
@@ -390,6 +405,11 @@ class _Book:
             "repeat TP or unfunded cycle",
         )
         require(not self.exit_cycle or t > scope.rearmed, "TP before exit cycle reset")
+        if self.prepost and self.independent and self.freshness == "portfolio":
+            require(
+                scope.spent > 0 or self.strategy.get("empty_reset_control_v1") is True,
+                "TP without an eligible position",
+            )
         value = carried = F()
         for symbol, (_, qty, _, _) in self.open.items():
             if symbol in self.detached or (self.independent and symbol in scope.pending):
@@ -528,8 +548,12 @@ class _Book:
     ) -> None:
         posted, observed = audit[6:8]
         previous = self.last_fill.get(symbol, -1)
-        earliest = max(previous, (self.last_buy.get(symbol, -1) // 60000 + 1) * 60000)
-        depth = self.strategy.get("resting_grid_buys_v1", 1)
+        earliest = (
+            previous
+            if not self.delay
+            else max(previous, (self.last_buy.get(symbol, -1) // 60000 + 1) * 60000)
+        )
+        depth = 184 if self.prepost else self.strategy.get("resting_grid_buys_v1", 1)
         prior, live = self.followers.get(symbol, (-1, 0))
         follower = depth > 1 and type(posted) is int and posted < earliest
         require(
@@ -560,7 +584,7 @@ class _Book:
         if self.buy_policy == "skip" and ladder.buy > price:
             while ladder.buy > price:
                 skipped = ladder.buy
-                ladder.next_buy(skipped)
+                _next_buy(ladder, skipped)
             if skipped < mark:
                 require(
                     _earlier_skip(source, phases, earliest, min(enabled, posted), price, skipped),
@@ -573,23 +597,23 @@ class _Book:
                 type(count) is int and 1 <= count <= depth and isinstance(amount, str),
                 "missing funded BUYs",
             )
-            if follower and previous // 60000 == t // 60000:
-                require(live == count, "intra-minute BUY replenishment")
+            if follower and self.prepost:
+                require(posted == prior and live == count, "unfunded replacement in full grid")
+            elif follower and (previous == t or (self.delay and previous // 60000 == t // 60000)):
+                require(live == count, "unexpected BUY replenishment")
             # Reconstruct every funded order, including followers that never fill.
             cursor = copy(ladder)
             rules = source["rules"]
-            step = F(rules["amount_tick"])
             reserve = F()
             for j in range(count):
                 if j:
-                    cursor.next_buy(cursor.buy)
+                    _next_buy(cursor, cursor.buy)
                 level = cursor.buy
                 require(level > 0, "resting order below floor")
-                reserve += level * rounded(
-                    max(step, F(rules["min_amount"]), F(rules["min_cost"]) / level),
-                    step,
-                    True,
-                )
+                reserve += level * _minimum_buy(rules, level)
+            if self.prepost and "max_cost" in rules:
+                _next_buy(cursor, cursor.buy)
+                require(not cursor.buy, "missing funded BUY below a skipped level")
             require(F(amount) == reserve, "incorrect resting quote reserve")
             self.followers[symbol] = (posted, count - 1)
         self.placements += 1
@@ -633,7 +657,7 @@ class _Book:
             else:
                 self.followers.pop(symbol, None)
                 p.raw, p.floor = price, price * p.floor_ratio
-            p.next_buy(price)
+            _next_buy(p, price)
         elif kind in ("venue", "global"):
             if self.minute is not None:
                 self.minute.check(
@@ -668,7 +692,7 @@ class _Book:
             target = price_round(basis / qty * (1 + p.tp - F(reduction, 100)), rules, True)
             require(price == target, f"wrong individual TP {symbol} {t}")
             p.raw, p.floor = price, price * p.floor_ratio
-            p.next_buy(price)
+            _next_buy(p, price)
         self.confirmed += 1
 
     def feed(self, event: Row, sources: Row, phases: tuple[int, ...]) -> None:
@@ -739,6 +763,10 @@ class _Book:
             global_owner = symbol in self.cycles["total"].pending
             if buy:
                 require(original is None, "BUY on detached position")
+                require(
+                    not (opened and self.strategy.get("first_buy_only_v1")),
+                    "extra grid BUY before SELL in first-only trajectory",
+                )
                 require(delta > 0 and price > 0, "nonpositive purchase")
                 young = self.strategy.get("young_five_buys_v1", False)
                 if young or "max_additions_v1" in self.strategy:
@@ -756,8 +784,10 @@ class _Book:
                         )
                     self.position_buys[symbol] = previous + 1
                 if (
-                    self.buy_policy or (self.delay and opened)
-                ) and "resting_grid_buys_v1" not in self.strategy:
+                    self.delay
+                    and (self.buy_policy or opened)
+                    and "resting_grid_buys_v1" not in self.strategy
+                ):
                     require(
                         self.last_buy.get(symbol, -1) // 60000 < t // 60000,
                         "same-minute delayed BUY",
@@ -812,7 +842,8 @@ class _Book:
             if self.buy_policy:
                 require(
                     isinstance(audit, list)
-                    and len(audit) == (10 if "resting_grid_buys_v1" in self.strategy else 8)
+                    and len(audit)
+                    == (10 if self.prepost or "resting_grid_buys_v1" in self.strategy else 8)
                     and (len(audit) == 8 or audit[0] == "grid" or audit[8:] == ["0", 0])
                     and isinstance(audit[7], str)
                     and (audit[0] == "grid" or (audit[6] == -1 and F(audit[7]) == 0)),
@@ -840,7 +871,11 @@ class _Book:
                         "SELL does not match its TP",
                     )
                     self.sell_by_type[kind] += 1
-            if day in self.inspect or self.strategy:
+            if (
+                day in self.inspect
+                or self.strategy
+                or "max_cost" in sources.get(symbol, {}).get("rules", {})
+            ):
                 mark = _observe(sources[symbol], t, phases, buy, bool(opened), price, lot)
                 if audit:
                     require(
@@ -966,13 +1001,9 @@ def _audit_packet(item: tuple[Path, dict[str, _Book]]) -> tuple[Path, dict[str, 
     minute_review = plan.get("reprice_sell_on_new_minute_v1") is True
     if minute_review:
         if any("independent_minute_tp_cycles_v1" in cfg for cfg in plan["configurations"]):
-            from scripts import stability_top_leaders as top_leaders
-            from scripts.stability_independent import validate_plan as validate_independent
+            from scripts.stability_independent import resolve_panel
 
-            if group in top_leaders.GROUPS:
-                top_leaders.validate_plan(plan, group)
-            else:
-                validate_independent(plan, group)
+            resolve_panel(plan, group, path.parent.parent.parent)
         else:
             from scripts.stability_minute import validate_plan
 
@@ -1049,10 +1080,21 @@ def _audit_packet(item: tuple[Path, dict[str, _Book]]) -> tuple[Path, dict[str, 
             "different BUY placement policy",
         )
         if single:
-            require(cfg.get("tp_freshness_v1") == book.freshness, "wrong single TP freshness")
+            book.independent = cfg.get("independent_minute_tp_cycles_v1") is True
+            require(
+                cfg.get("tp_freshness_v1") == book.freshness
+                or (
+                    book.independent
+                    and "tp_freshness_v1" not in cfg
+                    and book.freshness == "portfolio"
+                ),
+                "wrong single TP freshness",
+            )
             if minute_review:
-                book.minute = MinuteAudit(plan["release_closed_pairs_on_venue_tp_v1"])
-                book.independent = cfg.get("independent_minute_tp_cycles_v1") is True
+                book.minute = MinuteAudit(
+                    plan["release_closed_pairs_on_venue_tp_v1"],
+                    allow_missing_global=book.independent and book.freshness == "portfolio",
+                )
             else:
                 book.keep_venue_limit = group != "standard"
         elif scoped:
@@ -1388,7 +1430,7 @@ def _summary(rows: list[Row], stats: list[Row]) -> str:
         origin = (
             "В B x1, x2 и x3 задают число заранее выставленных BUY минимального лота. "
             "Исполнение нескольких заявок в одной точке возможно только для уже "
-            "зарезервированных уровней. Пополнение возможно с последующей минуты. "
+            "зарезервированных уровней. "
             "Все портфели используют одну C с единственным BUY."
         )
     if "add_policy" in rows[0]:
@@ -1464,8 +1506,7 @@ def _summary(rows: list[Row], stats: list[Row]) -> str:
             "В минутных записях нет книги заявок, объёмов и реального порядка цен.",
             "",
             (
-                "После BUY по той же паре в эту минуту запрещены новая постановка и покупка, "
-                "включая повторный вход после SELL. Для каждого исполненного BUY сетки "
+                "Для каждого исполненного BUY сетки "
                 "проверено, что на момент постановки цена строго выше уровня. Исполнение "
                 "происходит при первом последующем наблюдении строго ниже уровня. "
                 "В wait неподходящий уровень ждёт, в skip пропускается. Для пропусков при "
@@ -1547,6 +1588,11 @@ def _summary(rows: list[Row], stats: list[Row]) -> str:
 
 
 def _validate_panel(rows: list[Row]) -> None:
+    if any("buy_policy" in r for r in rows):
+        require(
+            all(type(r.get("delay")) is bool and r["delay"] is rows[0]["delay"] for r in rows),
+            "mixed BUY execution models",
+        )
     if any("resting_buys" in r for r in rows):
         levels = {r.get("b_top_k", -1) for r in rows} - {0, 18}
         require(len(levels) == 1, "wrong ladder design")
@@ -1594,7 +1640,6 @@ def _validate_panel(rows: list[Row]) -> None:
             len(rows) == 4 * (3 * len(policies) + 1)
             and all(
                 r.get("seats") is True
-                and r.get("delay") is True
                 and r.get("buy_policy") == "skip"
                 and r.get("freshness") == "portfolio"
                 and r.get("tp_level") == "venue2"
@@ -1651,7 +1696,6 @@ def _validate_panel(rows: list[Row]) -> None:
             len(rows) == 72
             and all(
                 r.get("seats") is True
-                and r.get("delay") is True
                 and r.get("buy_policy") == "skip"
                 and r.get("freshness") == "portfolio"
                 and r.get("tp_level") in TP_LEVELS
@@ -1699,7 +1743,7 @@ def _validate_panel(rows: list[Row]) -> None:
     corrected = any("buy_policy" in r for r in rows)
     if corrected:
         require(
-            all(r.get("buy_policy") in ("wait", "skip") and r["delay"] is True for r in rows),
+            all(r.get("buy_policy") in ("wait", "skip") for r in rows),
             "mixed BUY placement policies",
         )
     if any("freshness" in r for r in rows):

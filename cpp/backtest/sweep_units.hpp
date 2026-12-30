@@ -32,6 +32,7 @@ public:
     }
     [[nodiscard]] bool is_small() const noexcept { return !big_; }
     [[nodiscard]] unsigned bit_width() const noexcept;
+    void write_signed_le(char* destination, unsigned width) const;
     [[nodiscard]] bool native_value(__int128& value) const noexcept {
         if (big_) return false;
         value = small_; return true;
@@ -123,6 +124,7 @@ public:
     [[nodiscard]] const Integer& denominator() const noexcept { return denominator_; }
     [[nodiscard]] Integer encode(const Rational& value) const;
     [[nodiscard]] Rational decode(const Integer& value) const;
+    [[nodiscard]] bool at_most(const Integer& value, const Rational& limit) const;
     [[nodiscard]] std::string render(const Integer& value) const;
     void append(std::string& output, const Integer& value) const;
     // Multiply a coefficient in this scale to represent it in a wider scale.

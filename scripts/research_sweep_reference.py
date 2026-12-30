@@ -393,10 +393,17 @@ def reference(
     observe: Callable[[str, int, dict[str, Position]], None] | None = None,
 ) -> dict[str, Any]:
     """Replay a small manifest, preserving global phase and market tie order."""
+    from grid.instruments import instrument_exclusion
+
     sources = sorted(plan["sources"], key=lambda row: (row["venue"], row["symbol"]))
     require_current_quotes = (
         plan.get("source_selection", {}).get("history_policy") == "gap_free_own_span"
     )
+    excluded = {
+        row["id"]
+        for row in sources
+        if instrument_exclusion(row["venue"], row["symbol"].partition("/")[0], row)
+    }
     groups: dict[int, list[tuple[dict[str, Any], tuple[float, ...]]]] = {}
     for source in sources:
         data = Path(source["path"]).read_bytes()
@@ -436,7 +443,12 @@ def reference(
             for phase, price_index in enumerate(phases):
                 timestamp = ts + phase * 1000
                 for source, prices in rows:
-                    states[source["id"]].point(F(prices[price_index]), timestamp)
+                    state = states[source["id"]]
+                    value = F(prices[price_index])
+                    if source["id"] in excluded:
+                        state.mark, state.last_ms = value, timestamp
+                    else:
+                        state.point(value, timestamp)
                 if observe is not None:
                     observe(config["id"], timestamp, states)
                 total_metrics.observe(members, timestamp)

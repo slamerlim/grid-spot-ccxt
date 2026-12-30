@@ -168,3 +168,9 @@ def test_identity_is_bound_to_strategy_and_dataset() -> None:
     assert (
         sm._scientific_hash(dict(plan, selection_features={"path": "a", "sha256": "i"})) != expected
     )
+    abn: Row = dict(plan, abn_features_v1={"path": "first", "sha256": "a"})
+    moved = dict(abn, abn_features_v1={"path": "second", "sha256": "a"})
+    changed = dict(abn, abn_features_v1={"path": "first", "sha256": "b"})
+    assert sm._scientific_hash(abn) == sm._scientific_hash(moved)
+    assert sm._scientific_hash(abn) != sm._scientific_hash(changed)
+    assert abn["abn_features_v1"]["path"] == "first"

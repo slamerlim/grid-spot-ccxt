@@ -49,6 +49,11 @@ def _match(rows: list[Row]) -> Paths:
     paths: Paths = {}
     calendar: dict[int, list[int]] = {}
     corrected = any("buy_policy" in row for row in rows)
+    if corrected:
+        require(
+            all(type(r.get("delay")) is bool and r["delay"] is rows[0]["delay"] for r in rows),
+            "mixed BUY execution models",
+        )
     r3 = any("variant" in row for row in rows)
     r4 = any("freshness" in row for row in rows)
     r5 = _split_tp(rows)
@@ -102,7 +107,6 @@ def _match(rows: list[Row]) -> Paths:
                 row.get("family") in K
                 and row.get(mode) in levels
                 and row.get("buy_policy") == "skip"
-                and row.get("delay") is True
                 and type(row.get("seats")) is bool,
                 "inconsistent skip arm",
             )
@@ -154,9 +158,7 @@ def _match(rows: list[Row]) -> Paths:
             )
         elif corrected:
             require(
-                row.get("delay") is True
-                and row.get("buy_policy") in ("wait", "skip")
-                and type(row.get("seats")) is bool,
+                row.get("buy_policy") in ("wait", "skip") and type(row.get("seats")) is bool,
                 "inconsistent BUY placement policy",
             )
         require(
@@ -694,16 +696,15 @@ def _report(result: Row) -> str:
             )
             if r4 or factorial
             else "Все варианты работают в режиме skip. При постановке пропускаются уровни BUY "
-            "на текущей цене и выше. Следующая докупка возможна с последующей наблюдаемой "
-            "минуты и требует строгого пересечения после постановки. В A меняется число "
+            "на текущей цене и выше. Для докупки требуется строгое пересечение уровня "
+            "после постановки. В A меняется число "
             "мест в топе с 14 до 18. В остальных семействах меняется предел докупок "
             "с двух до трёх сверх первого BUY, для смешанных портфелей в обоих компонентах. "
             "Все скачки цены сохранены."
             if contrasts
             else "В режиме wait уровень BUY сохраняется до появления цены строго выше него. "
             "В режиме skip ещё не выставленные уровни на текущей цене и выше пропускаются "
-            "до нижней границы сетки. В обоих режимах следующая докупка выставляется не раньше "
-            "следующей наблюдаемой минуты. Для исполнения нужно строгое пересечение после "
+            "до нижней границы сетки. Для исполнения нужно строгое пересечение после "
             "постановки. Все скачки цены сохранены. Размах учитывает оценку позиций до SELL."
             if placement
             else "Все результаты условны. Историческая модель может исполнить несколько уровней "

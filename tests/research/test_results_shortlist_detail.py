@@ -81,8 +81,8 @@ def test_detail_preserves_undefined_and_partial_periods_and_exact_values() -> No
     assert total["mean_pct"] == total["median_pct"] == Fraction(25, 3)
     assert detail._totals(row, "gate")[0]["returns_coverage_pct"] is None
     for units, name, value in (
-        ("usdt", "Чистый PnL, USDT", Fraction(4, 3)),
-        ("pct", "PnL / пик spent, %", Fraction(100, 3)),
+        ("usdt", "Общий PnL, USDT", Fraction(4, 3)),
+        ("pct", "Общий PnL / пик spent, %", Fraction(100, 3)),
     ):
         compared = detail.comparative_summary(row, "total", units)
         assert compared["Порядок цен"].tolist() == list(detail.ORDERS.values())
@@ -145,20 +145,34 @@ def test_dual_role_card_for_portfolio_and_venue() -> None:
     assert len(app.dataframe[1].value.index) == 6
     assert set(app.dataframe[1].value["Порядок цен"]) == set(detail.ORDERS.values())
     assert not app.selectbox
-    charts = app.get("vega_lite_chart")
+    charts = app.get("plotly_chart")
     assert len(charts) == 3
-    equity = json.loads(charts[0].proto.spec)["layer"][0]
-    assert equity["encoding"]["x"]["sort"] == ["Старт · 2026-01", "2026-01", "2026-02", "2026-03"]
-    assert equity["encoding"]["y"]["field"] == "equity"
+    equity = json.loads(charts[0].proto.spec)
+    assert equity["layout"]["xaxis"]["categoryarray"] == [
+        "Старт · 2026-01",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+    ]
+    assert equity["layout"]["yaxis"]["title"]["text"] == "Изменение Equity, %"
+    assert equity["layout"]["dragmode"] == "zoom"
+    series = [trace for trace in equity["data"] if "lines" in trace.get("mode", "")]
+    assert [trace["name"] for trace in series] == list(detail.ORDERS.values())
+    assert all(trace["line"]["width"] == 0.5 for trace in series)
+    monthly = json.loads(charts[1].proto.spec)
+    assert monthly["data"][0]["y"] == [float(Fraction(25, 3)), None, 50]
+    assert not monthly["data"][0].get("connectgaps")
     app = open_detail(row, "gate", "overall")
     assert not app.exception
     assert len(app.dataframe[1].value.index) == 2
-    charts = app.get("vega_lite_chart")
+    charts = app.get("plotly_chart")
     assert len(charts) == 3
     for chart, field in zip(charts[1:], ("return_pct", "closing_spent_pct"), strict=True):
-        spec = json.loads(chart.proto.spec)["layer"][0]
-        assert spec["mark"]["type"] == "bar"
-        assert spec["encoding"]["y"]["field"] == detail._label(field)
+        spec = json.loads(chart.proto.spec)
+        assert spec["layout"]["barmode"] == "group"
+        assert spec["layout"]["yaxis"]["title"]["text"] == detail._label(field)
+        bars = [t for t in spec["data"] if t["type"] == "bar"]
+        assert [t["name"] for t in bars] == list(detail.ORDERS.values())
 
 
 def test_selected_month_projects_only_its_rows_and_never_uses_yearly_totals() -> None:
@@ -179,8 +193,8 @@ def test_selected_month_projects_only_its_rows_and_never_uses_yearly_totals() ->
     assert frame["Накопленный Sharpe"].tolist() == [12, 12]
     assert detail._label("max_drawdown_pct") not in frame.columns
     assert not any("Итоги за выбранный период" in block.value for block in app.markdown)
-    assert len(app.get("vega_lite_chart")) == 2
+    assert len(app.get("plotly_chart")) == 2
     app = open_detail(row, "gate", "2026-01")
     assert not app.exception
     assert app.info and not app.dataframe
-    assert not (app.get("vega_lite_chart") or app.get("download_button"))
+    assert not (app.get("plotly_chart") or app.get("download_button"))

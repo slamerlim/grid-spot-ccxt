@@ -124,7 +124,7 @@ def contrasts(cases: list[Row], parents: list[Row]) -> list[Row]:
 
 def _packet(folder: Path, out: Path) -> list[Row]:
     n, order, group = folder.name.split("-")
-    rows = collect(folder, int(n), order, True, "skip")
+    rows = collect(folder, int(n), order, "skip")
     require(
         [r["cids"] for r in rows] == [[c["id"]] for c in configurations(group)],
         "wrong single minute books",
@@ -329,7 +329,7 @@ def report(cases: list[Row], ranking: list[Row], matched: list[Row], rows: list[
             "Глобальный TP 2%. На входе все 5 212 пар с известными правилами. "
             "Рейтинг ограничивает новые BUY. "
             "Количество монет в заявке соответствует минимальному допустимому лоту. "
-            "После исполнения следующая докупка возможна с новой минуты. Пройденные уровни "
+            "Новая докупка требует строгого пересечения после постановки. Пройденные уровни "
             "пропускаются. "
             "Возраст ограничивает докупки, снижение TP монеты при выходе из рейтинга задано в "
             "процентных пунктах. "

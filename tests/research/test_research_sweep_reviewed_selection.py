@@ -320,7 +320,13 @@ def current_rule_snapshots(tmp_path: Path, reviewed_inputs: tuple[Path, Path]) -
                 "tickSz": "0.01",
             }
         elif venue == "bingx":
-            market["info"] = {"minQty": "0.001", "minNotional": "5"}
+            market["limits"]["amount"]["min"] = None
+            market["info"] = {
+                "minQty": "10",
+                "stepSize": "0.001",
+                "minNotional": "5",
+                "maxNotional": "1494",
+            }
         elif venue == "gate":
             market["info"] = {"min_base_amount": "0.001", "min_quote_amount": "5"}
         elif venue == "htx":
@@ -374,6 +380,29 @@ def test_current_rules_selection_pins_five_snapshots_and_preserves_parent(
     sources.verify_current_rules_selection(result)
     with pytest.raises(FileExistsError):
         sources.select_current_rules_sources(parent, current_rule_snapshots, tmp_path / "latest")
+
+
+def test_frozen_bingx_refresh_preserves_parent_and_verifies_old_and_new_rules(
+    tmp_path: Path, current_rule_snapshots: Path
+) -> None:
+    latest = sources.select_current_rules_sources(
+        tmp_path / "reviewed/manifest.json", current_rule_snapshots, tmp_path / "latest"
+    )
+    original = copy.deepcopy(latest)
+    del original["rules_collection"]["bingx_limit_notional_v1"]
+    with pytest.raises(ValueError, match="differs from pinned snapshots"):
+        sources.verify_current_rules_selection(original)
+    row = next(s for s in original["sources"] if s["venue"] == "bingx")
+    assert row["rules"].pop("max_cost") == "1494"
+    row["rules"]["min_amount"] = "10"
+    sources.verify_current_rules_selection(original)
+    before = copy.deepcopy(original)
+    assert sources.refresh_bingx_rules(original["sources"]) == latest["sources"]
+    assert original == before
+    path = current_rule_snapshots / "bingx-current.json"
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        sources.refresh_bingx_rules(original["sources"])
 
 
 @pytest.mark.parametrize("outcome", ["missing", "inactive", "incomplete"])

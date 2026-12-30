@@ -451,7 +451,7 @@ def _row(
     bars = dict(daily["total"])
     if book is not None:
         row["attribution"] = book.finish(starts, scopes)
-        if label in ("r12", "r13"):
+        if label in ("r12", "r13", "r14") or label.startswith("i"):
             row["terminal_gaps"] = _terminal_gaps(book, src, starts, END)
         _drivers(row, book, bars, src, order)
     else:
@@ -544,7 +544,8 @@ def _archive(path: Path, arm: str, uid: str) -> Row:
 
 def _packet(label: str, folder: Path, arms: list[int]) -> list[Row]:
     checksum = sha256(folder / "verified.json")
-    single = label in ("r10", "r11", "r12", "r13")
+    rolling = label.startswith("i") and label[1:].isdigit()
+    single = rolling or label in ("r10", "r11", "r12", "r13", "r14")
     if not single:
         root = folder.parent
         proof = read_json(
@@ -579,6 +580,14 @@ def _packet(label: str, folder: Path, arms: list[int]) -> list[Row]:
             from scripts import stability_top_leaders
 
             config = stability_top_leaders.configurations
+        if label == "r14":
+            from scripts import stability_families
+
+            config = stability_families.configurations
+        if rolling:
+            from scripts.stability_search import SearchPanel
+
+            config = SearchPanel(folder.parent).configurations
         require(
             config(folder.name.split("-")[2]) == plan["configurations"],
             "unexpected strategy order",
@@ -652,7 +661,11 @@ def _render(rows: list[Row]) -> str:
 
     def key(r: Row) -> str:
         arm = (
-            f"P{r['arm']:02d}"
+            f"{r['study'].upper()}Q{r['arm']:02d}"
+            if r["study"].startswith("i")
+            else f"Q{r['arm']:02d}"
+            if r["study"] == "r14"
+            else f"P{r['arm']:02d}"
             if r["study"] == "r13"
             else f"N{r['arm']:02d}"
             if r["study"] == "r12"

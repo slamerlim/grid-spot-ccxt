@@ -14,7 +14,7 @@ from scripts.research_accounting_output import require
 from scripts.results_accounting import verified
 from scripts.run_daily_balances import Batch, replay_plan
 from scripts.run_global_tp_release import ORDERS, WINDOWS, save_binary
-from scripts.run_stability import PARENTS, ROOT, inputs, replay, status
+from scripts.run_stability import PARENTS, ROOT, current_plan, inputs, replay, status
 
 Row = dict[str, Any]
 BASE = ROOT / "top-cadence-20261206-7i1ek251"
@@ -169,13 +169,12 @@ def make_inputs(binary: Path, root: Path, observed: Path) -> dict[str, Row]:
             for order in ORDERS:
                 name = f"{n}-{order}-{group}"
                 cfg = dict(
-                    base,
+                    current_plan(base),
                     start_ms=start,
                     end_ms=end,
                     configurations=configurations(group),
                     single_daily_v1=True,
                     balance_statistics="daily",
-                    delay_buy_1m_v1=True,
                     grid_buy_policy_v2="skip",
                     intraminute_order_v1=order.upper(),
                     checkpoint_seconds=300,
@@ -214,12 +213,13 @@ def collect_one(folder: Path, output: Path) -> int:
     from scripts.stability_metrics import collect
 
     n, order, group = folder.name.split("-")
-    rows = collect(folder, int(n), order, True, "skip")
+    rows = collect(folder, int(n), order, "skip")
     require(
         [r["cids"] for r in rows] == [[c["id"]] for c in configurations(group)],
         "incomplete single packet",
     )
-    if group == "standard":
+    if group == "standard" and rows[0]["delay"]:
+        # Only the archived cooldown study has the same execution model as R2.
         control(folder, rows)
     save_binary(output / (folder.name + ".bin"), rows)
     return len(rows)

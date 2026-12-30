@@ -1,4 +1,5 @@
 #include "history.hpp"
+#include "instrument_policy.hpp"
 #include "futures_replay.hpp"
 #include "market.hpp"
 #include "trace.hpp"
@@ -35,6 +36,7 @@ void usage() {
               << "grid_backtest replay STUDY_TSV_FILE\n"
               << "grid_backtest futures-replay DATASET_JSON_FILE\n"
               << "grid_backtest compare-reference CONFIG_JSON_FILE\n"
+              << "grid_backtest instrument-policy\n"
               << "grid_backtest research-sweep PLAN_JSON_FILE\n"
               << "grid_backtest selection-features PLAN_JSON_FILE\n"
               << "grid_backtest math-grid ANCHOR SPACING PRICE_TICK INDEX...\n"
@@ -49,6 +51,10 @@ int main(int argc, char** argv) {
     try {
         if (argc < 2) { usage(); return 2; }
         const std::string_view command(argv[1]);
+        if (command == "instrument-policy" && argc == 2) {
+            std::cout << grid::instrument_policy_sha256() << '\n';
+            return 0;
+        }
         if (command == "compare-reference" && argc == 3) return grid::comparison::run(argv[2]);
         if (command == "research-sweep" && argc == 3) return grid::sweep::run(argv[2]);
         if (command == "selection-features" && argc == 3) return grid::sweep::selection::prepare_features(argv[2]);

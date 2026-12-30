@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import signal
 import tempfile
 import threading
@@ -23,6 +25,57 @@ BATCH = 144
 GIB = 1024**3
 LIMITS = dict(runner.LIMITS, rss_bytes=90 * GIB, max_output_bytes=250 * GIB)
 Row = dict[str, Any]
+
+
+class ReplaySlots:
+    """Share spare slots between admitted engines, without changing their plans."""
+
+    def __init__(self, jobs: dict[str, tuple[int, int]], budget: int = THREADS) -> None:
+        self.widths = {name: base for name, (base, _) in jobs.items()}
+        self.configs = {name: count for name, (_, count) in jobs.items()}
+        self.budget = min(budget, THREADS, len(os.sched_getaffinity(0)))
+        self.lock = threading.Lock()
+        self.running: dict[str, int] = {}
+
+    def lend(self, admitted: list[str]) -> None:
+        # Monotonic within each execution. The scheduler charges the whole
+        # grant until the packet returns, even across checkpoints and retries.
+        with self.lock:
+            self._lend(admitted)
+
+    def _lend(self, admitted: list[str]) -> None:
+        free = self.budget - sum(self.widths[n] for n in admitted)
+        if free <= 0 or not admitted:
+            return
+        for _ in range(free):
+            name = min(
+                admitted,
+                key=lambda n: (self.widths[n] >= self.configs[n], self.widths[n]),
+            )
+            self.widths[name] += 1
+        for name, fd in self.running.items():
+            self._publish(name, fd)
+
+    def _publish(self, name: str, fd: int) -> None:
+        if os.pwrite(fd, bytes([self.widths[name]]), 0) != 1:
+            raise OSError("incomplete replay worker grant")
+
+    @contextmanager
+    def packet(self, name: str, *, retire_lane: bool = False) -> Iterator[None]:
+        fd = os.memfd_create("grid-replay-workers")
+        try:
+            with self.lock:
+                self._publish(name, fd)
+                self.running[name] = fd
+            with runner.worker_grant(fd):
+                yield
+        finally:
+            with self.lock:
+                os.close(fd)
+                self.running.pop(name, None)
+                if retire_lane:
+                    del self.widths[name]
+                    self._lend(list(self.widths))
 
 
 @dataclass(frozen=True)
@@ -119,8 +172,20 @@ def replay_rss(plan: Row, readers: int) -> int:
 
 
 class ReplayMemory:
-    def __init__(self) -> None:
-        self.capacity = self.free = LIMITS["rss_bytes"]
+    def __init__(
+        self, shared_readonly: int = 0, *, shared_groups: int = 1, pack_bytes: int = 0
+    ) -> None:
+        require(0 <= pack_bytes < LIMITS["rss_bytes"], "invalid packaging memory reservation")
+        self.capacity = LIMITS["rss_bytes"] - pack_bytes
+        self.reserved = shared_readonly * shared_groups
+        require(
+            shared_groups >= 1 and 0 <= self.reserved < self.capacity,
+            "invalid common read-only reservation",
+        )
+        # Charge each distinct group's file mapping once for the whole replay.
+        # Each individual process still enforces its full RSS ceiling.
+        self.shared_readonly = shared_readonly
+        self.free = self.capacity - self.reserved
         self.changed = threading.Condition()
         self.waiters: list[tuple[object, int]] = []
 
@@ -128,8 +193,11 @@ class ReplayMemory:
     def reserve(self, size: int, stopped: threading.Event, needed: int = 0) -> Iterator[None]:
         if size > self.capacity:
             raise PacketTooLarge("daily packet exceeds the total RSS budget")
-        require(size > 0 and 0 <= needed <= size, "invalid daily memory reservation")
+        require(
+            size > self.shared_readonly and 0 <= needed <= size, "invalid daily memory reservation"
+        )
         ticket = (object(), needed or size)
+        charge = size - self.shared_readonly
         with self.changed:
             self.waiters.append(ticket)
             try:
@@ -137,20 +205,20 @@ class ReplayMemory:
                     if stopped.is_set():
                         raise InterruptedError("daily study stopped")
                     headroom = available_ram() - LIMITS["min_available_bytes"]
-                    used = self.capacity - self.free
+                    used = self.capacity - self.reserved - self.free
                     first: tuple[object, int] | None
                     if used:
                         # Children may not have faulted in any pages yet. Account for
                         # all granted quotas even if MemAvailable hasn't changed.
                         first = self.waiters[0]
-                        fits = self.free >= size and used + size <= headroom
+                        fits = self.free >= charge and used + self.reserved + charge <= headroom
                     else:
                         # With no workers, let the oldest runnable packet start alone.
                         # A single worker's ceiling can exceed its working set.
                         first = next((t for t in self.waiters if t[1] <= headroom), None)
                         fits = True
                     if ticket is first and fits:
-                        self.free -= size
+                        self.free -= charge
                         break
                     self.changed.wait(timeout=2)
             finally:
@@ -160,7 +228,7 @@ class ReplayMemory:
             yield
         finally:
             with self.changed:
-                self.free += size
+                self.free += charge
                 self.changed.notify_all()
 
 
@@ -184,6 +252,10 @@ def _retain_attempt(binary: Path, folder: Path) -> bool:
         saved = Path(tempfile.mkdtemp(dir=attempts, prefix=folder.name + "-"))
         if resume:
             runner.copy_checkpoint(binary, folder, saved)
+            # On resume the engine retains the original emitted plan. Keep
+            # this evidence with the verified tape prefix for the ledger audit.
+            if (engine / "plan.json").is_file():
+                shutil.copyfile(engine / "plan.json", saved / "engine/plan.json")
         folder.rename(saved / "interrupted")
         folder.mkdir()
         if resume:
@@ -219,9 +291,9 @@ def run_packet(
                 host = reason.startswith("available_bytes=") or "available-memory" in reason
                 if not (rss or host) or stopped.is_set():
                     raise
-                if rss and size >= LIMITS["rss_bytes"]:
+                if rss and size >= memory.capacity:
                     raise PacketTooLarge(reason) from exc
-                next_size = min(size * 2, LIMITS["rss_bytes"]) if rss else size
+                next_size = min(size * 2, memory.capacity) if rss else size
                 if rss:
                     needed = min(size + 2 * GIB, next_size)
                 else:
@@ -272,14 +344,15 @@ def execute(
     oversized: list[Path] = []
     root.mkdir(parents=True, exist_ok=False)
 
-    def launch_lane(tasks: list[tuple[Batch, int, Path]], count: int) -> list[Path]:
+    def launch_lane(name: str, tasks: list[tuple[Batch, int, Path]], count: int) -> list[Path]:
         done = []
         for job, budget, folder in tasks:
             if stopped.is_set():
                 break
             try:
                 plan = replay_plan(job, folder, budget, count)
-                outcome = run_packet(job.binary, plan, folder, memory, stopped)
+                with slots.packet(name, retire_lane=folder == tasks[-1][2]):
+                    outcome = run_packet(job.binary, plan, folder, memory, stopped)
                 summary = outcome["summary"]
                 require(
                     summary["configuration_count"] == len(plan["configurations"])
@@ -312,12 +385,25 @@ def execute(
             )
             index = 0
             for lanes in rounds:
+                # Successive packets on a lane never run together. Charge the
+                # largest one once, then lend its slots on the last return.
+                slots = ReplaySlots(
+                    {
+                        str(i): (
+                            max(min(b.slots, n) for b, n in lane),
+                            max(len(b.plan["configurations"]) for b, _ in lane),
+                        )
+                        for i, lane in enumerate(lanes)
+                        if lane
+                    }
+                )
+                slots.lend(list(slots.widths))
                 with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
                     pending = []
-                    for lane in lanes:
+                    for i, lane in enumerate(lanes):
                         tasks = [(b, n, root / f"{j:06d}") for j, (b, n) in enumerate(lane, index)]
                         index += len(tasks)
-                        pending.append(pool.submit(launch_lane, tasks, len(lanes)))
+                        pending.append(pool.submit(launch_lane, str(i), tasks, len(lanes)))
                     for result in pending:
                         completed.extend(result.result())
                 if stopped.is_set():

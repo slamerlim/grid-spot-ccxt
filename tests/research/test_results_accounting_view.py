@@ -5,15 +5,16 @@ from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 import pytest_socket
 import streamlit as st
-from streamlit.dataframe_util import convert_arrow_bytes_to_pandas_df
 from streamlit.testing.v1 import AppTest
 
-from scripts import results_accounting
+from scripts import results_accounting, results_charts
 from scripts import results_accounting_view as view
+from scripts.results_shortlist_detail import ORDERS
 
 DAY = 86_400_000
 T0 = 1_761_955_200_000  # 2025-11-01 00:00 UTC
@@ -73,18 +74,18 @@ def test_units_and_hourly_extrema() -> None:
     assert view.table_row(row, "usdt")["rp"] == 6
     in_percent = view.table_row(row, "pct")
     assert in_percent["rp"] == 4 and in_percent["buy_floor_pct"] == -50
-    assert in_percent["rp_30d_pct_median"] is None
+    assert in_percent["monthly_rp_pct_median"] is None
     assert view.table_row(dict(row, spent_max="0/1"), "pct")["rp"] is None
     # The SAVE-before-global-exit peak and zero close belong to the same hour.
     hour = 3_600_000
     for unit, high in (("usdt", 150), ("pct", 100)):
         chart = view.period_chart(
             [(T0, 50, 150, 0, 0)], "spent", Fraction(150), unit, T0, T0 + hour, hour
-        ).to_dict()
-        opening, point = next(iter(chart["datasets"].values()))
-        assert opening["C"] == point["O"] == (50 if unit == "usdt" else 100 / 3)
-        assert (point["H"], point["L"], point["C"]) == (high, 0, 0)
-        assert point["utc"] == "2025-11-01 00:00 — 2025-11-01 01:00"
+        )
+        (line,) = chart.data
+        assert line.y == (50 if unit == "usdt" else 100 / 3, high, 0, 0)
+        assert all(t.startswith("2025-11-01T00:") for t in line.x)
+        assert line.text[1].startswith("Максимум")
     with pytest.raises(ValueError, match="экстремумов"):
         view.period_chart(
             [(T0, "3", "2", "0", "1")], "spent", Fraction(150), "usdt", T0, T0 + hour, hour
@@ -96,7 +97,7 @@ def test_units_and_hourly_extrema() -> None:
     }
 
 
-def test_positive_profit_and_signed_rp_keep_distinct_denominators() -> None:
+def test_positive_profit_and_realized_pnl_keep_distinct_denominators() -> None:
     # 60 days with +20 and −8 in closed positions. Peak/median/mean exposure are 40/10/16.
     source = dict(
         result(),
@@ -129,8 +130,20 @@ def test_positive_profit_and_signed_rp_keep_distinct_denominators() -> None:
         )
         assert legacy_row["rp"] == displayed["rp"]
         positive_fields = ("profit_closed", "profit_30d", *view.PROFIT_RATES)
-        zero_row = view.table_row({**source, **dict.fromkeys(positive_fields, "0")}, units)
+        zero_row = view.table_row(
+            {**source, **dict.fromkeys(positive_fields, "0"), "rp": "0"}, units
+        )
         assert all(zero_row[k] == 0 for k in positive_fields)
+
+
+def test_explicit_amounts_preserve_archived_table_values_and_sort_fields() -> None:
+    archived = dict(result(), rp="-4", profit_closed="6")
+    explicit = dict(archived)
+    explicit["realized_pnl"] = explicit.pop("rp")
+    explicit["realized_profit"] = explicit.pop("profit_closed")
+    explicit["realized_loss"] = "10"
+    for units in ("pct", "usdt"):
+        assert view.table_row(explicit, units) == view.table_row(archived, units)
 
 
 def test_column_help_covers_all_selectable_accounting_fields() -> None:
@@ -140,7 +153,14 @@ def test_column_help_covers_all_selectable_accounting_fields() -> None:
         fields = {**BY_KEY, **view.fields(units)}
         assert set(view.COLUMN_HELP) == set(fields)
         assert all(view.COLUMN_HELP[key].strip() != spec.label for key, spec in fields.items())
-        assert fields["equity"].label.startswith("Чистый PnL (изменение Equity)")
+        assert fields["equity"].label.startswith("Общий PnL (изменение Equity)")
+        assert fields["rp"].label.startswith("Реализованный PnL,")
+        assert fields["profit_closed"].label.startswith("RP (прибыльные закрытия),")
+        assert fields["monthly_rp"].label.startswith("Среднемесячный реализованный PnL,")
+        assert all(fields[k].label.startswith("RP за 30 дней") for k in view.PROFIT_RATES)
+        assert all(
+            fields[k].label.startswith("Среднемесячный реализованный PnL /") for k in view.RP_RATES
+        )
         assert all(
             "на конец периода" in fields[key].label
             for key in view.SPOT_BALANCES
@@ -167,28 +187,15 @@ def test_interval_chart_preserves_close_and_excursion(metric: str) -> None:
     hour = 3_600_000
     end = T0 + 2 * hour + 60_000
     bars = [(T0, 50, 150, 0, 0), (T0 + 2 * hour, 10, 15, 0, 12)]
-    spec = view.period_chart(bars, metric, Fraction(150), "pct", T0, end, hour).to_dict()
-    points = [p for p in next(iter(spec["datasets"].values())) if p.get("H") is not None]
-    assert [(p["C"], p["L"], p["H"]) for p in points] == [(0, 0, 100), (8, 0, 10)]
-    assert [p["utc"] for p in points] == [
-        "2025-11-01 00:00 — 2025-11-01 01:00",
-        "2025-11-01 02:00 — 2025-11-01 02:01",
-    ]
-    assert points[0]["segment"] != points[1]["segment"]
-    layers = {layer["mark"]["type"]: layer for layer in spec["layer"] if "y" in layer["encoding"]}
-    (zoom,) = (p for p in spec["params"] if p.get("bind") == "scales")
-    assert zoom["bind"] == "scales"
-    assert zoom["select"] == {"type": "interval", "encodings": ["x"]}
-    assert all(layer["mark"]["clip"] for layer in layers.values())
-    assert layers["line"]["mark"]["interpolate"] == "step-after"
-    assert layers["line"]["encoding"]["y"]["field"] == "C"
-    assert layers["rule"]["encoding"]["y"]["field"] == "L"
-    assert layers["rule"]["encoding"]["y2"]["field"] == "H"
-    assert {
-        layer["encoding"]["y"]["field"]
-        for layer in spec["layer"]
-        if layer["mark"]["type"] == "tick"
-    } == {"H", "L"}
+    fig = view.period_chart(bars, metric, Fraction(150), "pct", T0, end, hour)
+    (line,) = fig.data
+    assert fig.layout.dragmode == "zoom"
+    assert line.line.shape == "linear" and line.line.width == 0.5
+    assert line.y == (100 / 3, 100, 0, 0, None, 20 / 3, 10, 0, 8)
+    assert line.connectgaps is False
+    assert line.x[4] is None
+    assert all(t.startswith("2025-11-01T00:") for t in line.x[:4])
+    assert all(t.startswith("2025-11-01T02:00:") for t in line.x[5:])
 
 
 def test_monthly_pnl_uses_monthly_peak_and_reconciles_to_period_total() -> None:
@@ -206,7 +213,7 @@ def test_monthly_pnl_uses_monthly_peak_and_reconciles_to_period_total() -> None:
         ]
     ]
     frame = view.month_frame(rows, {"total_pnl": "2"}, "pct")
-    assert list(frame["Чистый PnL, %"]) == [10, 3.75, -10]
+    assert list(frame["Общий PnL, %"]) == [10, 3.75, -10]
     with pytest.raises(ValueError, match="Сумма месячного PnL"):
         view.month_frame(rows, {"total_pnl": "3"}, "pct")
 
@@ -227,13 +234,11 @@ def test_interval_pnl_includes_boundary_jump_and_intrahour_extrema() -> None:
     assert view.pnl_changes(bars[1:], T0, T0 + h, T0 + 2 * h, h) == []
     assert view.pnl_changes(bars[::2], T0, T0, T0 + 3 * h, h) == whole[:1]
     graph = view.period_chart(window, "pnl_change", Fraction(50), "pct", T0 + h, T0 + 2 * h, h)
-    spec = graph.to_dict()
-    assert spec["layer"][0]["mark"]["type"] == "bar"
-    assert spec["layer"][0]["encoding"]["y2"]["datum"] == 0
-    (point,) = next(iter(spec["datasets"].values()))
-    assert point["L"] == -2 and point["H"] == 2
-    assert point["C"] == -6 / 7
-    assert point["utc"] == "2025-11-01 01:00 — 2025-11-01 02:00"
+    bar = graph.data[0]
+    assert bar.type == "bar" and bar.width == (h,)
+    assert bar.y == (-6 / 7,)
+    assert bar.customdata[0][2:4] == [-2, 2]
+    assert bar.customdata[0][0] == "2025-11-01 01:00 — 2025-11-01 02:00"
 
 
 @pytest.mark.parametrize("units", ["pct", "usdt"])
@@ -250,28 +255,21 @@ def test_monthly_chart_shows_net_pnl_and_percentage_target(
     ]
     total = {"total_pnl": "-3"}
     specs: list[dict[str, Any]] = []
-    monkeypatch.setattr(st, "altair_chart", lambda chart, **kwargs: specs.append(chart.to_dict()))
+    monkeypatch.setattr(st, "plotly_chart", lambda chart, **kwargs: specs.append(chart.to_dict()))
     view.monthly_results({"ohlc": (rows, total), "olhc": (rows, total)}, units)
     (first_chart,) = specs
-    layers = first_chart.get("layer", [first_chart])
-    bars = next(layer for layer in layers if layer["mark"]["type"] == "bar")
-    field = bars["encoding"]["y"]["field"]
-    assert "PnL" in field and bars["encoding"]["xOffset"]["field"] == "Порядок цен"
-    data = next(records for records in first_chart["datasets"].values() if field in records[0])
-    values_by_month = {r["Месяц UTC"]: r[field] for r in data}
-    assert values_by_month == {
-        "2025-11": 12.5 if units == "pct" else 1,
-        "2025-12": -20 if units == "pct" else -4,
-        "2026-01": None if units == "pct" else 0,
-    }
-    assert any(not r["Полный месяц"] for r in data)
-    rules = [
-        layer for layer in layers if layer["mark"]["type"] == "rule" and "y" in layer["encoding"]
-    ]
-    levels = {
-        first_chart["datasets"][rule["data"]["name"]][0][rule["encoding"]["y"]["field"]]
-        for rule in rules
-    }
+    layout = first_chart["layout"]
+    bars = [t for t in first_chart["data"] if t["type"] == "bar"]
+    assert "PnL" in layout["yaxis"]["title"]["text"] and layout["barmode"] == "group"
+    assert {bar["name"] for bar in bars} == {ORDERS["ohlc"], ORDERS["olhc"]}
+    for bar in bars:
+        assert dict(zip(bar["x"], bar["y"], strict=True)) == {
+            "2025-11": 12.5 if units == "pct" else 1,
+            "2025-12": -20 if units == "pct" else -4,
+            "2026-01": None if units == "pct" else 0,
+        }
+        assert bar["marker"]["opacity"] == [1, 1, 0.5]
+    levels = {line["y0"] for line in layout["shapes"]}
     assert levels == ({0, 10} if units == "pct" else {0})
 
 
@@ -335,6 +333,99 @@ def streamlit_local_socket() -> None:
 
 
 @pytest.mark.usefixtures("streamlit_local_socket")
+def test_signed_pnl_is_one_cumulative_line_including_zero_spent_days() -> None:
+    app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from fractions import Fraction\n"
+        "from scripts.results_accounting_view import interval_charts\n"
+        "bars = st.session_state.bars\n"
+        "start = bars[0][0]\n"
+        "interval_charts(st.container(), bars, 'pct', Fraction(200), start, "
+        "start + 4 * 86400000, 86400000, 'day', daily_only=True, edges=frozenset(['close']))"
+    )
+    bars = []
+    for i, (rp, spent) in enumerate(
+        [
+            ((0, 12, 0, 10), (0, 200, 0, 40)),
+            ((9, 11, -4, -4), (40, 50, 0, 0)),
+            ((-4, -4, -4, -4), (0, 0, 0, 0)),
+            ((-4, 8, -4, 8), (0, 25, 0, 0)),
+        ]
+    ):
+        values = dict(BALANCE_BARS, rp=rp, spent=spent)
+        bars.append((T0 + i * DAY, tuple(values[k] for k in results_accounting.METRICS)))
+    app.session_state["bars"] = bars
+    app.run(timeout=10)
+    assert not app.exception and not app.error
+    charts = [json.loads(c.proto.spec) for c in app.get("plotly_chart")]
+    assert len(charts) == len(BALANCE_BARS)
+    assert charts[0]["layout"]["title"]["text"] == "Реализованный PnL"
+    (trace,) = charts[0]["data"]
+    assert trace["mode"] == "lines"
+    assert trace["y"] == [5, -2, -2, 4]
+    app.radio(key="chart_scale_daily_rp").set_value("Логарифмическая").run(timeout=10)
+    assert not app.exception and not app.error
+    spec = json.loads(app.get("plotly_chart")[0].proto.spec)
+    assert spec["layout"]["meta"]["scale"] == "symlog"
+    assert spec["data"][0]["text"] == trace["text"]
+
+
+def test_daily_profit_charts_follow_signed_results_before_equity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(
+        results_charts, "numeric_chart", lambda _fig, key, *args, **kwargs: order.append(key)
+    )
+    bars = [(T0, (("0", "6", "0", "5"),) * len(results_accounting.METRICS))]
+    view.interval_charts(
+        MagicMock(),
+        bars,
+        "usdt",
+        Fraction(200),
+        T0,
+        T0 + DAY,
+        DAY,
+        "day",
+        daily_only=True,
+        profit_charts=lambda: order.append("profits"),
+    )
+    assert order[:3] == ["daily_rp", "profits", "daily_equity"]
+    assert order.count("profits") == 1
+
+
+@pytest.mark.usefixtures("streamlit_local_socket")
+def test_tp_scales_are_independent_and_follow_the_current_series() -> None:
+    app = AppTest.from_string(
+        "import streamlit as st\n"
+        "from scripts.results_gallery_view import daily_tp_charts\n"
+        "from datetime import UTC, datetime\n"
+        "times = [1730419200000, 1730505600000]\n"
+        "events = [dict(minute=datetime.fromtimestamp(t/1000, UTC), scope='GATE') for t in times]\n"
+        "daily_tp_charts(events, times, st.session_state.scope)"
+    )
+    app.session_state["scope"] = "total"
+    app.run(timeout=10)
+
+    def scales() -> list[str]:
+        assert not app.exception and not app.error
+        return [
+            json.loads(c.proto.spec)["layout"]["meta"]["scale"] for c in app.get("plotly_chart")
+        ]
+
+    assert scales() == ["linear", "linear"]
+    app.radio(key="chart_scale_daily_venue_tp").set_value("Логарифмическая").run(timeout=10)
+    assert scales() == ["linear", "log"]
+    app.radio(key="chart_scale_daily_global_tp").set_value("Логарифмическая").run(timeout=10)
+    assert scales() == ["symlog", "log"]
+    app.session_state["scope"] = "okx"
+    app.run(timeout=10)
+    assert scales() == ["symlog", "symlog"]
+    app.radio(key="chart_scale_daily_global_tp").set_value("Линейная").run(timeout=10)
+    assert scales() == ["linear", "symlog"]
+
+
+@pytest.mark.usefixtures("streamlit_local_socket")
 def test_hourly_zoom_keeps_every_interval_without_rereading_the_month() -> None:
     class HourlyPublication(FixturePublication):
         sha256 = "hourly-window"
@@ -359,16 +450,19 @@ def test_hourly_zoom_keeps_every_interval_without_rereading_the_month() -> None:
     day.set_value(T0 // DAY + 1).run(timeout=10)
     assert not app.exception and not app.error
     assert len(pub.requests) == 1
-    charts = app.get("vega_lite_chart")
+    charts = app.get("plotly_chart")
     assert len(charts) == 9
-    assert json.loads(charts[0].proto.spec)["title"] == view.MONEY["rp"]
+    assert json.loads(charts[0].proto.spec)["layout"]["title"]["text"] == view.MONEY["rp"]
     for chart in charts:
-        (dataset,) = chart.proto.datasets
-        data = convert_arrow_bytes_to_pandas_df(dataset.data.data)
-        intervals = data.loc[data["H"].notna(), "utc"].tolist()
-        assert len(intervals) == 24
-        assert intervals[0] == "2025-11-02 00:00 — 2025-11-02 01:00"
-        assert intervals[-1] == "2025-11-02 23:00 — 2025-11-03 00:00"
+        trace = json.loads(chart.proto.spec)["data"][0]
+        if trace["type"] == "bar":
+            assert len(trace["customdata"]) == 24
+            assert trace["customdata"][0].startswith("2025-11-02 00:00 — 2025-11-02 01:00")
+            assert trace["customdata"][-1].startswith("2025-11-02 23:00 — 2025-11-03 00:00")
+        else:
+            assert len(trace["x"]) == len(trace["y"]) == 4 * 24
+            assert trace["x"][0].startswith("2025-11-02T00:")
+            assert trace["x"][-1].startswith("2025-11-02T23:")
 
 
 @pytest.mark.usefixtures("streamlit_local_socket")
@@ -399,29 +493,25 @@ def test_all_balance_charts_show_their_own_series_from_one_read(group: str, unit
         (selection,) = calls
         assert selection[:5] == (group, "overall", "olhc", "okx", "fixture-1")
         assert len(selection[5]) == 9 and set(selection[5]) == set(BALANCE_BARS)
-        charts = app.get("vega_lite_chart")
+        charts = app.get("plotly_chart")
         assert len(charts) == 9
-        plotted = {json.loads(chart.proto.spec)["title"]: chart for chart in charts}
+        plotted = {
+            json.loads(chart.proto.spec)["layout"]["title"]["text"]: chart for chart in charts
+        }
         assert len(plotted) == len(BALANCE_BARS)
-        for key, (_, high, low, close) in BALANCE_BARS.items():
+        for key, (opening, high, low, close) in BALANCE_BARS.items():
             label = view.MONEY[key]
             if key == "base_cost_free":
                 bucket = {"hour": "час", "day": "день", "month": "месяц"}[interval]
                 label = f"base_cost_free · максимум за {bucket}"
             chart = plotted[label]
-            (dataset,) = chart.proto.datasets
-            points = convert_arrow_bytes_to_pandas_df(dataset.data.data)
-            observed = points.loc[points["H"].notna()].iloc[0]
+            trace = json.loads(chart.proto.spec)["data"][0]
             scale = 0.5 if units == "pct" else 1
             if key == "base_cost_free":
-                assert {"O", "L", "C"}.isdisjoint(points.columns)
-                assert observed["H"] == high * scale
+                assert trace["type"] == "bar" and trace["name"] == "Максимум"
+                assert trace["y"] == [high * scale]
                 continue
-            assert (observed["L"], observed["H"], observed["C"]) == (
-                low * scale,
-                high * scale,
-                close * scale,
-            )
+            assert trace["y"] == [v * scale for v in (opening, high, low, close)]
 
 
 @pytest.mark.usefixtures("streamlit_local_socket")
@@ -462,7 +552,7 @@ def test_shortlist_shows_only_peak_and_migrates_previously_selected_close(
             page.selectbox(key="acc_units").set_value(units).run()
         assert not page.exception and not page.error
         table = page.dataframe[-1].value
-        assert list(table.columns) == ["id", "rp_30d", "role", "base_cost_free_max", "rp"]
+        assert list(table.columns) == ["id", "monthly_rp", "role", "base_cost_free_max", "rp"]
         assert table.iloc[0]["base_cost_free_max"] == expected
         assert "base_cost_free" not in page.multiselect(key="visible_columns").value
 
@@ -477,8 +567,8 @@ def test_accounting_home_combines_groups_and_keeps_average_rp_second(
     manifest.write_text("{}")
     pub = FixturePublication()
     row = result()
-    matrix = [dict(row, config_id=f"matrix-{i:03}", rp_30d="3") for i in range(250)]
-    shortlist = [dict(row, config_id="shortlist-1", rp_30d="6")]
+    matrix = [dict(row, config_id=f"matrix-{i:03}", rp="3", rp_30d="12") for i in range(250)]
+    shortlist = [dict(row, config_id="shortlist-1", rp="6", rp_30d="1")]
     monkeypatch.setattr(
         pub, "rows", lambda group, *_: {"matrix": matrix, "shortlist": shortlist}[group]
     )
@@ -492,15 +582,15 @@ def test_accounting_home_combines_groups_and_keeps_average_rp_second(
     assert page.selectbox(key="acc_group").value == "all"
     assert any("251 из 251" in node.value for node in page.caption)
     first = page.dataframe[-1].value
-    assert list(first.columns[:2]) == ["id", "rp_30d"] and len(first) == 250
+    assert list(first.columns[:2]) == ["id", "monthly_rp"] and len(first) == 250
     page.number_input(key="accounting_table_page").set_value(2).run()
-    assert page.dataframe[-1].value[["id", "rp_30d"]].values.tolist() == [["shortlist-1", 6]]
+    assert page.dataframe[-1].value[["id", "monthly_rp"]].values.tolist() == [["shortlist-1", 6]]
 
     page.number_input(key="accounting_table_page").set_value(1)
-    page.selectbox(key="sort_column").set_value("rp_30d")
+    page.selectbox(key="sort_column").set_value("monthly_rp")
     page.checkbox(key="sort_descending").check()
     page.multiselect(key="visible_columns").set_value(["rp"]).run()
-    assert list(page.dataframe[-1].value.columns) == ["id", "rp_30d", "rp"]
+    assert list(page.dataframe[-1].value.columns) == ["id", "monthly_rp", "rp"]
     assert page.dataframe[-1].value.iloc[0]["id"] == "shortlist-1"
 
 
@@ -531,6 +621,7 @@ def test_leader_home_uses_detail_layout_and_calendar_month_rp(
             open_positions=7,
             end_ms=T0 + 365 * DAY,
             spent_max="200",
+            profit_closed="200",
             rp={"ohlc": "173.76", "olhc": "174.96"}[order],
             max_drawdown={"ohlc": "29.12", "olhc": "40.98"}[order],
         )
@@ -544,8 +635,8 @@ def test_leader_home_uses_detail_layout_and_calendar_month_rp(
 
     assert not page.exception and not page.error
     assert [(m.label, m.value) for m in page.metric] == [
-        ("O→H→L→C", "7,24%"),
-        ("O→L→H→C", "7,29%"),
+        ("O→H→L→C", "7,240%"),
+        ("O→L→H→C", "7,290%"),
         ("O→H→L→C", "14,56%"),
         ("O→L→H→C", "20,49%"),
         ("O→H→L→C", "—"),
@@ -553,12 +644,12 @@ def test_leader_home_uses_detail_layout_and_calendar_month_rp(
     ]
     assert any(head.value == f"Конфигурация {cid}" for head in page.subheader)
     assert any(head.value == "Динамика балансов и результатов" for head in page.subheader)
-    charts = [json.loads(chart.proto.spec) for chart in page.get("vega_lite_chart")]
+    charts = [json.loads(chart.proto.spec) for chart in page.get("plotly_chart")]
     assert len(charts) == 9
-    assert all("PnL" not in h.value for h in page.subheader)
+    assert all("Общий PnL" not in h.value for h in page.subheader)
     assert not any("Сравнить оба порядка цен по месяцам" in c.label for c in page.checkbox)
-    assert [chart["title"] for chart in charts[:4]] == [
-        "Результат всех закрытий (RP)",
+    assert [chart["layout"]["title"]["text"] for chart in charts[:4]] == [
+        "Реализованный PnL",
         "Изменение Equity",
         view.MONEY["spent"],
         view.MONEY["quote_total"],
@@ -581,20 +672,17 @@ def test_leader_home_uses_detail_layout_and_calendar_month_rp(
         "—",
     ]
     assert not page.exception and not page.error
-    charts = [json.loads(chart.proto.spec) for chart in page.get("vega_lite_chart")]
-    assert all("PnL" not in x["title"] for x in charts)
+    charts = [json.loads(chart.proto.spec) for chart in page.get("plotly_chart")]
+    assert all("Общий PnL" not in x["layout"]["title"]["text"] for x in charts)
     for chart in charts:
-        assert any(
-            layer.get("encoding", {}).get("y", {}).get("title") == "USDT"
-            for layer in chart.get("layer", [chart])
-        )
+        assert chart["layout"]["yaxis"]["title"]["text"] == "USDT"
     data = next(df.value for df in page.dataframe if "Показатель" in df.value).set_index(
         "Показатель"
     )
     assert data.loc["spent", "Значение, USDT"] == 75
     assert data.loc["base_cost_free", "Значение, USDT"] == 44
     page.radio(key="viewer_display_units").set_value("pct").run()
-    assert page.metric[0].value == "7,24%" and page.query_params["units"] == "pct"
+    assert page.metric[0].value == "7,240%" and page.query_params["units"] == "pct"
 
 
 @pytest.mark.usefixtures("streamlit_local_socket")
@@ -620,12 +708,13 @@ def test_s08_comparison_links_and_differences_follow_units(
     assert page.radio(key="viewer_display_units").value == "usdt"
     table = page.dataframe[0].value.set_index("Конфигурация")
     assert table.loc[fine, "К контролю, USDT · OHLC"] == 10
-    assert table.loc[fine, "Средний RP, USDT · OHLC"] == 20
+    assert table.loc[fine, "Среднемесячный реализованный PnL, USDT · OHLC"] == 20
+    assert table.loc[fine, "Реализованный PnL за год, USDT · OHLC"] == 240
     assert page.get("link_button")[0].proto.url.endswith("?units=usdt")
     page.radio(key="viewer_display_units").set_value("pct").run()
     table = page.dataframe[0].value.set_index("Конфигурация")
     assert table.loc[fine, "К контролю, п. п. · OHLC"] == pytest.approx(-10 / 3)
-    assert table.loc[fine, "Средний RP, % · OHLC"] == pytest.approx(20 / 3)
+    assert table.loc[fine, "Среднемесячный реализованный PnL, % · OHLC"] == pytest.approx(20 / 3)
     assert list(table.index) == [s08.CONTROL, fine]
     assert page.get("link_button")[0].proto.url.endswith("/" + s08.CONTROL)
 
@@ -669,34 +758,50 @@ def test_accounting_table_deep_link_units_and_charts(
     assert not page.exception and not page.error
     assert ("matrix", "overall", "olhc", "okx") in pub.requests
     assert page.dataframe[-1].value.iloc[0]["rp"] == 6
-    assert list(page.dataframe[-1].value.columns)[1:8] == ["rp_30d", *view.profit_columns("usdt")]
+    assert list(page.dataframe[-1].value.columns)[1:8] == [
+        "monthly_rp",
+        *view.profit_columns("usdt"),
+    ]
     assert page.dataframe[-1].value.iloc[0]["profit_closed"] == 12
     assert (set(BALANCE_BARS) - {"base_cost_free"}) <= set(page.dataframe[-1].value.columns)
     assert "max_drawdown" in page.dataframe[-1].value.columns
-    assert {"total_pnl", "spent_max", "rp_30d_pct_max"}.isdisjoint(page.dataframe[-1].value.columns)
+    assert {"total_pnl", "spent_max", "monthly_rp_pct_max"}.isdisjoint(
+        page.dataframe[-1].value.columns
+    )
     assert "base_cost_free" not in page.dataframe[-1].value.columns
     assert page.dataframe[-1].value.iloc[0]["base_cost_free_max"] == 44
     page.selectbox(key="acc_period").set_value("history").run()
     assert not page.exception and page.query_params["period"] == "history"
     page.selectbox(key="acc_units").set_value("pct").run()
-    assert list(page.dataframe[-1].value.columns)[1:7] == ["rp_30d", *view.profit_columns("pct")]
+    assert list(page.dataframe[-1].value.columns)[1:7] == [
+        "monthly_rp",
+        *view.profit_columns("pct"),
+    ]
     assert "profit_30d" not in page.dataframe[-1].value.columns
     page.multiselect(key="visible_columns").set_value(["rp", "profit_30d_pct_median"]).run()
     page.selectbox(key="acc_units").set_value("usdt").run()
-    assert list(page.dataframe[-1].value.columns) == ["id", "rp_30d", "rp", "profit_30d_pct_median"]
+    assert list(page.dataframe[-1].value.columns) == [
+        "id",
+        "monthly_rp",
+        "rp",
+        "profit_30d_pct_median",
+    ]
     page.query_params["config"] = "fixture-1"
     page.run()
     assert not page.exception and not page.error
-    charts = page.get("vega_lite_chart")
-    assert all("PnL" not in json.loads(c.proto.spec)["title"] for c in charts)
+    charts = page.get("plotly_chart")
+    assert all(
+        "Общий PnL" not in json.loads(c.proto.spec)["layout"]["title"]["text"] for c in charts
+    )
     assert len(charts) == 9
     assert ("matrix", "history", "olhc", "okx", "fixture-1") in pub.requests
     page.selectbox(key="accounting_frame").set_value("hour").run()
     page.selectbox(key="acc_units").set_value("pct").run()
     assert not page.exception and not page.error
     assert page.query_params["config"] == "fixture-1" and page.query_params["units"] == "pct"
-    financial_table = next(df.value for df in page.dataframe if "rp_30d_pct_mean" in df.value)
-    assert financial_table.iloc[0]["rp_30d_pct_mean"] == 24
+    financial_table = next(df.value for df in page.dataframe if "monthly_rp_pct_mean" in df.value)
+    # The selected history spans Oct 2024 through Nov 2025, including months without fills.
+    assert financial_table.iloc[0]["monthly_rp_pct_mean"] == pytest.approx(24 / 14)
     assert financial_table.iloc[0]["profit_30d_pct_mean"] == 48
     details = next(df.value for df in page.dataframe if "Показатель" in df.value)
     (free_row,) = details[details["Показатель"] == "base_cost_free"].to_dict("records")
@@ -708,9 +813,9 @@ def test_accounting_table_deep_link_units_and_charts(
         checkbox.key for checkbox in page.checkbox
     )
     assert all(widget.key != "accounting_raw_metric" for widget in page.selectbox)
-    specs = [json.loads(chart.proto.spec) for chart in page.get("vega_lite_chart")]
-    assert specs[3]["title"] == view.MONEY["quote_total"]
-    assert all(spec.get("title") != "Рыночная стоимость монет" for spec in specs)
+    specs = [json.loads(chart.proto.spec) for chart in page.get("plotly_chart")]
+    assert specs[3]["layout"]["title"]["text"] == view.MONEY["quote_total"]
+    assert all(spec["layout"]["title"]["text"] != "Рыночная стоимость монет" for spec in specs)
     reads = [r for r in pub.requests if len(r) == 9 and r[6] == "hour"]
     assert len(reads) == 1  # Both unit displays use the same verified block.
 

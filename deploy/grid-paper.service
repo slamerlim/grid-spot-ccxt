@@ -1,0 +1,48 @@
+# Review-only template for an existing invented-account workspace.
+[Unit]
+Description=GRID offline paper supervisor
+RequiresMountsFor=/opt/grid-paper-release /etc/grid /var/lib/grid-paper/state /var/lib/grid-paper/work /tmp
+Wants=time-sync.target
+After=time-sync.target
+AssertFileNotEmpty=/etc/grid/paper.json
+AssertFileNotEmpty=/opt/grid-paper-release/pyvenv.cfg
+AssertFileNotEmpty=/var/lib/grid-paper/state/transactions.bin
+AssertFileNotEmpty=/var/lib/grid-paper/work/venue.bin
+# A slow clock sync must not exhaust the restart budget before startup.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=grid-paper
+Group=grid-paper
+WorkingDirectory=/opt/grid-paper-release
+ExecStartPre=/bin/sh -c 'test "$$(/usr/bin/timedatectl show --property=NTPSynchronized --value)" = yes'
+# Refuse an editable install before opening the state or venue workspace.
+ExecStartPre=/opt/grid-paper-release/bin/python -I -B -c \
+    'import importlib.util, pathlib, sys, sysconfig; \
+    package = importlib.util.find_spec("grid"); \
+    expected = pathlib.Path(sysconfig.get_path("purelib")).resolve() / "grid"; \
+    installed = package and package.origin and pathlib.Path(package.origin).resolve().parent == expected; \
+    pinned = pathlib.Path(sys.prefix).resolve() == pathlib.Path(sys.argv[1]); \
+    sys.exit("GRID package must be installed in the pinned release" if not (pinned and installed) else 0)' \
+    /opt/grid-paper-release
+ExecStart=/opt/grid-paper-release/bin/python -I -B -m grid.live --state /var/lib/grid-paper/state --config /etc/grid/paper.json supervise --workspace /var/lib/grid-paper/work --resume-after-reboot
+Restart=on-failure
+RestartSec=15s
+KillMode=mixed
+TimeoutStopSec=90s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+# Keep the account-owner flock shared with manual and native owners.
+ReadWritePaths=/var/lib/grid-paper /tmp
+ProtectHome=yes
+PrivateTmp=no
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+
+[Install]
+WantedBy=multi-user.target

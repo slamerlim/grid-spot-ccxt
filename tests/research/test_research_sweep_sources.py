@@ -680,18 +680,70 @@ def test_unknown_minimum_never_defaults_to_zero() -> None:
         sources.normalize_rules("okx", "BTC/USDT", row)
 
 
-def test_bingx_native_minimum_quantity_is_exact_and_conflicts_fail() -> None:
+def bingx_market() -> dict[str, Any]:
     row = market()
     row["limits"]["amount"]["min"] = None
-    row["info"] = {"minQty": "0.0001826", "minNotional": "5"}
-    assert sources.normalize_rules("bingx", "BTC/USDT", row)["min_amount"] == "0.0001826"
-    row["info"]["minQty"] = 0.0001826
-    with pytest.raises(ValueError, match="exact value unavailable"):
+    row["limits"]["cost"]["max"] = "1494"
+    row["info"] = {
+        "minQty": "10",
+        "maxQty": "10000",
+        "minNotional": "5",
+        "maxNotional": "1494",
+        "maxMarketNotional": "20000",
+        "stepSize": "0.001",
+        "tickSize": "0.01",
+    }
+    return row
+
+
+def test_bingx_spot_limit_ignores_deprecated_quantities_and_market_cap() -> None:
+    row = bingx_market()
+    rules = sources.normalize_rules("bingx", "BTC/USDT", row)
+    assert rules == {
+        "price_mode": "tick",
+        "price_tick": "0.01",
+        "amount_tick": "0.001",
+        "min_amount": "0.001",
+        "min_cost": "5",
+        "max_cost": "1494",
+    }
+    for field in ("minQty", "maxQty", "maxMarketNotional"):
+        del row["info"][field]
+    assert sources.normalize_rules("bingx", "BTC/USDT", row) == rules
+    row["limits"]["amount"]["min"] = "0.003"
+    assert sources.normalize_rules("bingx", "BTC/USDT", row)["min_amount"] == "0.003"
+
+
+@pytest.mark.parametrize(
+    ("field", "raw"),
+    [
+        ("minNotional", None),
+        ("minNotional", "6"),
+        ("maxNotional", "20000"),
+        ("maxNotional", 1494.0),
+        ("maxNotional", None),
+        ("stepSize", "0.0001"),
+        ("tickSize", "0.001"),
+        ("symbol", "ETH-USDT"),
+    ],
+)
+def test_bingx_rejects_missing_inexact_and_conflicting_limit_fields(
+    field: str, raw: object
+) -> None:
+    row = bingx_market()
+    row["info"][field] = raw
+    with pytest.raises(ValueError, match="BingX"):
         sources.normalize_rules("bingx", "BTC/USDT", row)
-    row["info"]["minQty"] = "0.0001826"
-    row["info"]["minNotional"] = "6"
-    with pytest.raises(ValueError, match="disagrees"):
+
+
+def test_bingx_notional_bounds_are_inclusive_and_exact() -> None:
+    row = bingx_market()
+    row["limits"]["cost"]["max"] = None
+    row["info"]["maxNotional"] = "4.9999999999999999999"
+    with pytest.raises(ValueError, match="below minNotional"):
         sources.normalize_rules("bingx", "BTC/USDT", row)
+    row["info"]["maxNotional"] = "5"
+    assert sources.normalize_rules("bingx", "BTC/USDT", row)["max_cost"] == "5"
 
 
 def test_existing_funded_rejection_does_not_hide_known_research_minima() -> None:
@@ -750,6 +802,129 @@ def test_xt_explicit_absence_and_nonzero_offset() -> None:
     row["info"]["filters"].append({"filter": "QUANTITY", "min": "0.0005"})
     with pytest.raises(ValueError, match="offset"):
         sources.normalize_rules("xt", "BTC/USDT", row)
+
+
+def xt_catalogue(*, quantity_only: bool = False) -> dict[str, Any]:
+    sdk = importlib.import_module("ccxt").xt()
+    sdk.number = str
+    payload: Any = payloads("xt")[0]
+    info = copy.deepcopy(payload["result"]["symbols"][0])
+    if not quantity_only:
+        info["filters"] = [{"filter": "QUOTE_QTY", "min": "5"}]
+    info.update(orderTypes=[], timeInForces=[], stateTime=START, type="normal", plates=[], tags=[])
+    info["filters"].extend(
+        [
+            dict(
+                filter="PROTECTION_LIMIT",
+                buyMaxDeviation="0.8",
+                buyPriceLimitCoefficient="4",
+                sellMaxDeviation="4",
+                sellPriceLimitCoefficient="0.8",
+            ),
+            dict(filter="PROTECTION_ONLINE", durationSeconds="300", maxPriceMultiple="5"),
+        ]
+    )
+    entry = dict(sdk.parse_market(info), precision_mode=sdk.precisionMode)
+    return dict(
+        exchange="xt",
+        schema=2,
+        status="COLLECTED",
+        ccxt_version=sources.CCXT_VERSION,
+        fetched_utc="2026-11-19T00:00:00Z",
+        markets={"USDT_BTC": entry},
+    )
+
+
+def test_xt_new_paper_preparation_is_opt_in_and_preserves_other_venues(tmp_path: Path) -> None:
+    data, catalogues = tmp_path / "data", tmp_path / "catalogues"
+    for venue in ("xt", "htx"):
+        write_source(data, f"{venue}_USDT_BTC.bin", [(START, 100, 100, 100, 100)])
+    snapshot(catalogues, {"USDT_BTC": market()})
+    cat = xt_catalogue()
+    (catalogues / "xt.json").write_text(json.dumps(cat))
+    strict = sources.prepare_sources(data, tmp_path / "strict", [catalogues])
+    assert "xt_paper_rules_v1" not in strict
+    assert strict["blockers"] == [
+        {"id": "xt:BTC/USDT", "kind": "rules", "reason": "min_amount: exact value unavailable"}
+    ]
+    paper = sources.prepare_sources(data, tmp_path / "paper", [catalogues], xt_paper_rules_v1=True)
+    assert paper["xt_paper_rules_v1"] and paper["status"] == "READY"
+    assert not paper["historical_rules_verified"]
+    other, xt = paper["sources"]
+    assert other == strict["sources"][0] and xt["id"] == "xt:BTC/USDT"
+    assert xt["rules"]["min_amount"] == "0" and xt["rules"]["min_cost"] == "5"
+    evidence = xt["xt_paper_rules_v1"]
+    assert evidence["missing_limits"] == ["min_amount"]
+    assert evidence["paper_order_assumption"] == "xt_limit_gtc"
+    assert evidence["window_start_ms"] == START and evidence["window_delay_ms"] == 300000
+    assert not evidence["historical_protections_verified"] and "window_activity_ms" not in evidence
+    # Never fall back to an older permissive catalogue after an explicit denial.
+    cat["fetched_utc"] = "2026-11-20T00:00:00Z"
+    cat["markets"]["USDT_BTC"]["info"]["orderTypes"] = ["MARKET"]
+    (catalogues / "xt-new.json").write_text(json.dumps(cat))
+    refused = sources.prepare_sources(data, tmp_path / "deny", [catalogues], xt_paper_rules_v1=True)
+    assert refused["status"] == "BLOCKED" and refused["sources"][1]["rules"] is None
+
+
+def test_xt_quantity_only_explicit_limit_gtc_requires_no_order_assumption() -> None:
+    cat = xt_catalogue(quantity_only=True)
+    entry = cat["markets"]["USDT_BTC"]
+    entry["info"].update(orderTypes=["LIMIT"], timeInForces=["GTC"])
+    rules, evidence = sources._xt_paper_rules("BTC/USDT", entry, cat)
+    assert rules["min_amount"] == "0.00001" and rules["min_cost"] == "0"
+    assert evidence["missing_limits"] == ["min_cost"]
+    assert "paper_order_assumption" not in evidence
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("orderTypes", ["LIMIT"]),
+        ("orderTypes", None),
+        ("timeInForces", ["IOC"]),
+        ("openapiEnabled", False),
+        ("state", "OFFLINE"),
+        ("type", "etf"),
+        ("isLeveragedToken", True),
+        ("plates", [284]),
+        ("plates", None),
+        ("tags", ["STOCKS"]),
+        ("pricePrecision", 3),
+        ("quantityPrecision", 0),
+        ("symbol", "wrong_usdt"),
+    ],
+)
+def test_xt_paper_preparation_rejects_unsafe_terms(field: str, value: Any) -> None:
+    cat = xt_catalogue()
+    entry = cat["markets"]["USDT_BTC"]
+    entry["info"][field] = value
+    with pytest.raises(ValueError):
+        sources._xt_paper_rules("BTC/USDT", entry, cat)
+
+
+def test_xt_paper_preparation_rejects_aliases_leverage_and_inactive_products() -> None:
+    cat = xt_catalogue()
+    entry = cat["markets"]["USDT_BTC"]
+    for changed in (dict(base="XBT", symbol="XBT/USDT"), dict(active=False), dict(active=None)):
+        row = dict(entry, **changed)
+        with pytest.raises(ValueError):
+            sources._xt_paper_rules(row["symbol"], row, cat)
+    entry.update(base="BTC3L", symbol="BTC3L/USDT", id="btc3l_usdt", baseId="btc3l")
+    entry["info"].update(baseCurrency="btc3l", symbol="btc3l_usdt")
+    with pytest.raises(ValueError, match="POLICY_REFUSED"):
+        sources._xt_paper_rules("BTC3L/USDT", entry, cat)
+
+
+def test_xt_paper_preparation_requires_independent_native_minimum_and_exact_step() -> None:
+    cat = xt_catalogue(quantity_only=True)
+    entry = cat["markets"]["USDT_BTC"]
+    filters = entry["info"]["filters"]
+    filters[0]["tickSize"] = "0.000002"
+    with pytest.raises(ValueError, match="step"):
+        sources._xt_paper_rules("BTC/USDT", entry, cat)
+    filters.pop(0)  # The unified minimum alone cannot substitute for the native filter.
+    with pytest.raises(ValueError, match="order minimum"):
+        sources._xt_paper_rules("BTC/USDT", entry, cat)
 
 
 @pytest.mark.parametrize("venue", sources.VENUES)

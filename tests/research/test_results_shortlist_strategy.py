@@ -129,4 +129,4 @@ def test_legacy_accounting_shortlist_card_with_original_rule_formatter(
     assert not app.error, [block.value for block in app.error]
     assert any("Проверенное описание" in block.value for block in app.markdown)
     assert any("Спотовые балансы" in block.value for block in app.subheader)
-    assert any("прибыльных закрытий P не подтверждена" in block.value for block in app.caption)
+    assert any("прибыльных закрытий RP не подтверждена" in block.value for block in app.caption)

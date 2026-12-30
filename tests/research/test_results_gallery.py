@@ -93,6 +93,43 @@ def test_only_recoverable_cases_are_written_before_graph_creation(tmp_path: Path
     w.close()
 
 
+def test_name_search_keeps_query_when_other_filters_hide_results(tmp_path: Path) -> None:
+    import pytest_socket
+    from streamlit.testing.v1 import AppTest
+
+    # Streamlit's event loop uses a local socket pair.
+    pytest_socket.enable_socket()
+    pytest_socket.disable_socket(allow_unix_socket=True)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    writer = Writer(stage)
+    receipt = tmp_path / "source.json"
+    receipt.write_text("{}")
+    writer.source("study", receipt)
+    for cid in ("P12-F01-R01-buy4-sell8-lift", "P12-F02-R02-buy4-sell8-lift"):
+        stats, months, binding = sample()
+        stats["total"]["config_id"] = binding["config_id"] = cid
+        import_case(writer, "study", "baseline/ohlc", stats, months, binding, {})
+    writer.close()
+    catalog = tmp_path / "catalog"
+    finish(stage, None, catalog)
+    app = AppTest.from_string(
+        "from pathlib import Path\n"
+        "from scripts.results_gallery_view import page\n"
+        f"page(Path({str(catalog / 'current.json')!r}))"
+    ).run()
+    # Both fixtures cover two months, outside the default two-year window.
+    app.text_input(key="gallery_search").set_value("  f01  ").run()
+    assert not app.exception and "Фильтры" in app.info[0].value
+    app.button[0].click().run()
+    assert app.text_input(key="gallery_search").value.strip() == "f01"
+    assert not app.exception and app.metric[0].value == "1"
+    app.text_input(key="gallery_search").set_value("does-not-exist").run()
+    assert "нет конфигураций" in app.info[0].value and not app.button
+    app.text_input(key="gallery_search").set_value("").run()
+    assert not app.exception and app.metric[0].value == "2"
+
+
 def test_published_graphs_reconcile_cash_and_do_not_invent_signals(tmp_path: Path) -> None:
     stage = tmp_path / "staged"
     stage.mkdir()
@@ -273,3 +310,46 @@ def test_verified_extension_shares_immutable_chart_packs(
             new = g.blob(db, recent[0]["card"])
             assert old["scopes"] == new["scopes"] and new["parameters"]["study"] == name
     assert len(g.parts) == 3 and g.manifest["rows"] == 5
+
+
+def test_indexed_comparisons_need_no_card_reads_and_match_legacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from scripts import research_sweep as run
+
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    catalog = tmp_path / "catalog"
+    w = Writer(stage)
+    pub = tmp_path / "source.json"
+    pub.write_text("{}")
+    w.source("study", pub)
+    summary, months, balances = sample()
+    for order in ("ohlc", "olhc"):
+        import_case(w, "study", f"baseline/{order}", summary, months, balances, {})
+    w.close()
+    directory = finish(stage, None, catalog)
+    g = Gallery(catalog / "current.json")
+    with monkeypatch.context() as patch:
+        patch.setattr(g, "blob", lambda *_: pytest.fail("home page opened a detail card"))
+        assert len(g.comparisons) == 2
+    with pytest.raises(ValueError, match="cannot reindex"):
+        validate(directory, index_staging=True)
+    # Create a disposable legacy copy and compare exact values and pair identifiers.
+    import shutil
+
+    copy = tmp_path / "copy"
+    shutil.copytree(directory, copy)
+    with closing(sqlite3.connect(copy / "index.sqlite")) as db:
+        db.execute("update comparison_v1 set data=x'00'")
+        db.commit()
+        with pytest.raises(ValueError, match="comparison index differs"):
+            validate(copy)
+        db.execute("drop table comparison_v1")
+        db.commit()
+    run.write_json(copy / "manifest.json", validate(copy))
+    name = run.sha256(copy / "manifest.json")
+    copy.rename(catalog / name)
+    assert Gallery(catalog / "current.json", edition=name).comparisons == g.comparisons

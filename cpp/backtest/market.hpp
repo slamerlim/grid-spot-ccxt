@@ -55,6 +55,8 @@ struct MinimumBuy {
 };
 [[nodiscard]] std::vector<Rational> grid_prices(const Rational& anchor, const Rational& spacing,
                                                const std::vector<unsigned>& indices, const Market& market);
+[[nodiscard]] Rational fee_adjusted_sell_amount(const Rational& owned, const Rational& amount_tick,
+                                                const Fee& fee);
 [[nodiscard]] TakeProfit aggregate_take_profit(const Rational& owned, const Rational& cost,
                                                const Market& market, const Rational& spacing,
                                                const Rational& net_target, const Fee& fee);

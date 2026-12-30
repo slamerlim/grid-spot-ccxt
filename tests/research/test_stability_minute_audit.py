@@ -188,3 +188,138 @@ def test_buys_on_free_pairs_counted_once_during_outstanding_exit() -> None:
     audit.start(GATE, 0, False)
     with pytest.raises(ValueError, match="awaiting TP SELL"):
         audit.observe_buy(GATE, {GATE}, set())
+
+
+@pytest.mark.parametrize(("order", "when"), [(OHLC, 181000), (OLHC, 182000)])
+@pytest.mark.parametrize("takeover", [False, True])
+def test_missing_global_waits_for_a_fresh_open_then_a_strict_crossing(
+    tmp_path: Path, order: tuple[int, ...], when: int, takeover: bool
+) -> None:
+    # The first fresh O would have crossed the old venue SELL at 100.
+    # The replacement rounds up to 106 and cannot fill on that same O.
+    path = _tape(tmp_path, (0, 100, 100, 99, 100), (180000, 105.5, 107, 95, 98))
+    audit = MinuteAudit(True, allow_missing_global=True)
+
+    def start() -> None:
+        if takeover:
+            audit.start(GATE, 3000, False)
+        audit.start(GATE, 62000, True)
+
+    for wrong in (120000, 180000):
+        start()
+        with pytest.raises(ValueError, match="first fresh quote"):
+            audit.check(GATE, path, RULES, order, F(1), F(90), wrong, F(100))
+    start()
+    with pytest.raises(ValueError, match="missed minute SELL"):
+        audit.check(GATE, path, RULES, order, F(1), F(90), 240000, None)
+    start()
+    audit.check(GATE, path, RULES, order, F(1), F(90), when, F(106))
+    row = audit.summary()["gate"]
+    assert row["takeovers"] == int(takeover)
+    assert row["missing_minutes"] == 2 and row["periodic_replacements"] == 0
+    assert F(row["filled_cost_ms"]) == 90 * (when - (3000 if takeover else 62000))
+
+
+@pytest.mark.parametrize("takeover", [False, True])
+@pytest.mark.parametrize("future", [False, True])
+def test_unpriced_global_exit_until_cutoff_has_no_working_limit(
+    tmp_path: Path, takeover: bool, future: bool
+) -> None:
+    later = [(240000, 111, 113, 110, 112)] if future else []
+    path = _tape(tmp_path, (0, 100, 100, 99, 99), *later)
+    audit = MinuteAudit(True, allow_missing_global=True)
+    if takeover:
+        audit.start(GATE, 0, False)
+    audit.start(GATE, 60000, True)
+    with pytest.raises(ValueError, match="duplicate exit"):
+        audit.start(GATE, 120000, True)
+    audit.check(GATE, path, RULES, OHLC, F(1), F(90), 240000, None)
+    row = audit.summary()["total"]
+    assert row["open_positions"] == 1 and row["periodic_replacements"] == 0
+    assert F(row["open_cost_ms"]) == 90 * (240000 if takeover else 180000)
+    pending = row["pending"][0]
+    assert pending["reason"] == "missing" and pending["missing_minutes"] == 3
+    assert pending["last_observed_minute"] == 0 and pending["last_limit"] is None
+
+
+def test_missing_global_restores_floor_and_minute_reviews(tmp_path: Path) -> None:
+    path = _tape(
+        tmp_path,
+        (0, 100, 101, 95, 98),
+        (120000, 120, 120, 88, 89),
+        (180000, 75, 100, 70, 100),
+        (240000, 101, 104, 90, 95),
+    )
+    audit = MinuteAudit(True, allow_missing_global=True)
+    audit.start(GATE, 61000, True)
+    audit.check(GATE, path, dict(RULES, min_cost="100"), OHLC, F(1), F(100), 240000, F(100))
+    row = audit.summary()["gate"]
+    assert row["periodic_replacements"] == row["minimum_minutes"] == 1
+    assert row["missing_minutes"] == 1
+
+
+def test_missing_global_never_weakens_venue_or_previous_execution_checks(tmp_path: Path) -> None:
+    path = _tape(tmp_path, (0, 99, 102, 92, 98))
+    for allow, global_tp in ((False, True), (True, False)):
+        audit = MinuteAudit(True, allow_missing_global=allow)
+        audit.start(GATE, 60000, global_tp)
+        with pytest.raises(ValueError, match="missing TP minute"):
+            audit.check(GATE, path, RULES, OHLC, F(1), F(90), 120000, None)
+    audit = MinuteAudit(True, allow_missing_global=True)
+    audit.start(GATE, 0, False)
+    audit.start(GATE, 60000, True)
+    with pytest.raises(ValueError, match="missed minute SELL"):
+        audit.check(GATE, path, RULES, OHLC, F(1), F(90), 120000, None)
+
+
+@pytest.mark.parametrize("global_tp", [False, True])
+def test_sell_over_max_cost_waits_for_legal_minute_then_crossing(
+    tmp_path: Path, global_tp: bool
+) -> None:
+    # Two units at 100.25 cost 200.50, but rounding up to the tick gives 202.
+    # No order exists at either of the first two highs.
+    path = _tape(
+        tmp_path,
+        (0, 100.25, 110, 80, 100),
+        (60000, 104, 130, 90, 99),
+        (120000, 100, 100, 99, 100),
+        (180000, 99, 120, 90, 100),
+    )
+    rules = dict(RULES, max_cost="201")
+    audit = MinuteAudit(True)
+    for stamp, price in ((1000, 101), (61000, 100), (120000, 100)):
+        audit.start(GATE, 0, global_tp)
+        with pytest.raises(ValueError, match="SELL exceeds max_cost|incorrect minute SELL"):
+            audit.check(GATE, path, rules, OHLC, F(2), F(190), stamp, F(price))
+    audit.start(GATE, 0, global_tp)
+    audit.check(GATE, path, rules, OHLC, F(2), F(190), 181000, F(99))
+    stats = audit.summary()["total"]
+    assert stats["filled_cost_ms"] == str(190 * 181000)
+    assert stats["maximum_minutes"] == 1
+    assert stats["periodic_replacements"] == 1  # only 100 -> 99
+
+
+def test_floor_tick_can_exceed_cost_cap_until_eof(tmp_path: Path) -> None:
+    path = _tape(tmp_path, (0, 80, 110, 70, 90), (60000, 90, 99, 80, 88))
+    rules = dict(RULES, min_cost="199", max_cost="199.99")
+    audit = MinuteAudit(True)
+    audit.start(GATE, 0, False)
+    audit.check(GATE, path, rules, OHLC, F(2), F(199), 120000, None)
+    stats = audit.summary()["total"]
+    assert stats["open_cost"] == "199" and stats["periodic_replacements"] == 0
+    (pending,) = stats["pending"]
+    assert pending["last_limit"] is None and pending["reason"] == "maximum"
+    assert pending["maximum_bound"] and pending["maximum_minutes"] == 1
+
+
+def test_max_cost_first_legal_order_at_minimum_is_not_a_replacement(tmp_path: Path) -> None:
+    path = _tape(
+        tmp_path, (0, 105, 110, 70, 90), (60000, 90, 99, 80, 88), (120000, 120, 120, 90, 98)
+    )
+    rules = dict(RULES, min_cost="199", max_cost="200")
+    audit = MinuteAudit(True)
+    audit.start(GATE, 0, True)
+    audit.check(GATE, path, rules, OHLC, F(2), F(200), 120000, F(100))
+    stats = audit.summary()["total"]
+    assert stats["periodic_replacements"] == 0
+    assert stats["minimum_minutes"] == 1 and stats["filled_positions"] == 1

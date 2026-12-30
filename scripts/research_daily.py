@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from scripts import research_sweep as runner
+from scripts.realised_profit import ClosedDays
 from scripts.research_accounting_output import financial_rows, require
-from scripts.results_accounting import DAY, METRICS
+from scripts.research_sweep_matrix import check_balance_summary
+from scripts.results_accounting import DAY, METRICS, RP_30D_FIELDS, verified
 from scripts.results_daily import BLOCK_DAYS, SCHEMA, editions
 from scripts.results_viewer_jobs import DetailCatalog, _raw_frames
 
@@ -22,7 +24,12 @@ Row = dict[str, Any]
 
 
 def checked_signals(
-    scopes: list[str], starts: list[tuple[int, str]], edges: list[int], cycles: Row
+    scopes: list[str],
+    starts: list[tuple[int, str]],
+    edges: list[int],
+    cycles: Row,
+    *,
+    exits_only: bool = False,
 ) -> Row:
     """Count accepted LIMIT exits once, at the signal. Fills and resets are independent."""
     require(scopes[0] == "total" and len(edges) > 1 and edges == sorted(set(edges)), "TP window")
@@ -82,6 +89,16 @@ def checked_signals(
             and matrix == [by_month.get(t, [0] * len(scopes)) for t in edges[:-1]],
             "daily TP counts differ from monthly counts",
         )
+    if exits_only:
+        # The reset control also logged empty thresholds. Validate the entire tape
+        # above, then exclude those resets from both views of actual exits.
+        timestamps = {s: [] for s in scopes}
+        for event in cycles["tp_exit_episodes_v1"]:
+            ms, scope = event["start_ms"], event["scope"]
+            if event["original"]:
+                timestamps[scope].append(ms)
+            else:
+                matrix[bisect_right(edges, ms) - 1][columns[scope]] -= 1
     return dict(
         months=edges[:-1],
         global_tp=[r[0] for r in matrix],
@@ -101,6 +118,9 @@ class _Series:
     rp: Fraction = Fraction()
     peak: Fraction = Fraction()
     pending: list[Any] = field(default_factory=list)
+    replacements: list[Any] | None = None
+    stopped: list[Any] = field(default_factory=list)
+    stopped_value: Fraction = Fraction()
 
     def __post_init__(self) -> None:
         self.next_day = self.summary["start_ms"] // DAY
@@ -112,8 +132,59 @@ class _Series:
             )
             self.pending.clear()
 
+    def free_history(
+        self, cat: DetailCatalog, t: int, journal: Any, available: tuple[Fraction, ...]
+    ) -> None:
+        """Store minute peaks by UTC day and carry only actual changes of stopped balances."""
+        if t <= self.summary["start_ms"] and journal is not None:
+            self.replacements = []
+        require((journal is None) == (self.replacements is None), "incomplete free-balance tape")
+        if self.replacements is None:
+            return
+        lo, hi = max(t, self.summary["start_ms"]), min(t + DAY, self.summary["end_ms"])
+        require(isinstance(journal, list) and len(journal) == 2, "invalid free-balance journal")
+        pulses, stops = journal
+        last = lo - 1
+        for at, amount in pulses:
+            require(
+                type(at) is int
+                and last // 60000 < at // 60000
+                and at < hi
+                and 0 < Fraction(amount) <= available[1],
+                "invalid SELL replacement peak",
+            )
+            last = at
+        if pulses:
+            cat.put("free_events", self.key, t // DAY, {"data": pulses})
+            self.replacements.append(max(pulses, key=lambda p: Fraction(p[1])))
+        last = lo - 1
+        for at, delta in stops:
+            self.stopped_value += Fraction(delta)
+            require(
+                type(at) is int and last < at < hi and 0 <= self.stopped_value <= available[1],
+                "invalid stopped balance",
+            )
+            if Fraction(delta):
+                self.stopped.append([at, str(self.stopped_value)])
+            last = at
+        require(self.stopped_value <= available[3], "stopped balance exceeds free close")
+        if hi == self.summary["end_ms"]:
+            cat.put(
+                "free_summary",
+                self.key,
+                0,
+                dict(
+                    replacements=self.replacements, stopped=self.stopped, partial_replacements=False
+                ),
+            )
+
     def push(
-        self, cat: DetailCatalog, t: int, bars: list[list[str]], number: Callable[[str], Fraction]
+        self,
+        cat: DetailCatalog,
+        t: int,
+        bars: list[list[str]],
+        number: Callable[[str], Fraction],
+        journal: Any = None,
     ) -> None:
         require(
             t == self.next_day * DAY
@@ -126,6 +197,7 @@ class _Series:
         for o, h, low, c in values:
             require(low <= o <= h and low <= c <= h, "invalid daily extrema")
         equity, rp, quote, free, used, base, available, reserved, spent = values
+        self.free_history(cat, t, journal, available)
         for edge in (0, 3):
             require(
                 quote[edge] == free[edge] + used[edge]
@@ -177,9 +249,11 @@ def write_days(
     pulse: Callable[[], None],
     *,
     tp_starts: bool = False,
+    observe: Callable[[Row], None] | None = None,
 ) -> int:
     """One pass over interleaved frames, bounded by scopes × 56 calendar days."""
     states: dict[tuple[str, str], _Series] = {}
+    profits: dict[str, ClosedDays] = {}
     seen: set[str] = set()
     signals: dict[str, list[tuple[int, str]]] = {}
     expected: dict[str, tuple[list[str], list[int], Row]] = {}
@@ -191,6 +265,7 @@ def write_days(
             "unknown or duplicate daily configuration",
         )
         seen.add(cid)
+        check_balance_summary(frame)
         summary, _ = financial_rows(frame)
         perf = frame["performance"]
         calendars = {"total": perf["total"], **{v["venue"]: v for v in perf["venues"]}}
@@ -207,12 +282,24 @@ def write_days(
             scopes[name] = {
                 k: row[k] for k in ("start_ms", "end_ms", "minutes", "capital", "spent_max", "rp")
             }
+            # A supplementary replay may be attached to an older card that
+            # only has the original spent statistics. Keep exact denominators.
+            scopes[name].update({k: row[k] for k in RP_30D_FIELDS if k in row})
         cat.put("binding", binding["uid"], 0, dict(binding, scopes=scopes))
     require(seen == bindings.keys() and 0 < len(seen) <= 144, "daily roster differs from plan")
     number = lru_cache(maxsize=32768)(Fraction)
     for i, row in enumerate(_raw_frames(series)):
         if i % 1024 == 0:
             pulse()
+        if observe is not None:
+            observe(row)
+        if row.get("kind") == "portfolio_phase_v1" and "audit" in row:
+            cid = row["config_id"]
+            require(cid in bindings, "unbound daily SELL")
+            if cid not in profits:
+                profits[cid] = ClosedDays()
+            profits[cid].add(row)
+            continue
         if row.get("kind") == "balance_tp_start_v1" and tp_starts:
             cid = row["config_id"]
             idx = row["scope_index"]
@@ -230,10 +317,23 @@ def write_days(
         require(label == "all" or label.startswith("venue:"), "invalid daily scope")
         key = (row["config_id"], "total" if label == "all" else label.removeprefix("venue:"))
         require(key in states, "unbound daily candle")
-        states[key].push(cat, row["day_ms"], row["ohlc"], number)
+        states[key].push(cat, row["day_ms"], row["ohlc"], number, row.get("free_balance_v1"))
+    for cid, book in profits.items():
+        binding = bindings[cid]
+        stats = {scope: s.summary for (config, scope), s in states.items() if config == cid}
+        for scope, days in book.checked(stats).items():
+            cat.put(
+                "profit",
+                binding["uid"] + "/" + scope,
+                0,
+                dict(source=binding["source"], trade_hash=binding["trade_hash"], days=days),
+            )
     for cid, starts in signals.items():
         names, edges, cycles = expected[cid]
-        cat.put("tp", bindings[cid]["uid"], 0, checked_signals(names, starts, edges, cycles))
+        data = checked_signals(
+            names, starts, edges, cycles, exits_only=cycles.get("empty_reset_control_v1", False)
+        )
+        cat.put("tp", bindings[cid]["uid"], 0, data)
     return sum(state.check() for state in states.values())
 
 
@@ -244,14 +344,53 @@ def publish(
     series: Path,
     bindings: dict[str, Row],
     pulse: Callable[[], None],
+    *,
+    observe: Callable[[Row], None] | None = None,
 ) -> Path:
     """Single-writer publication. A partial directory is never selected by the reader."""
     root.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix=".daily-", dir=root))
+    with tempfile.TemporaryDirectory(prefix=".daily-", dir=root) as tmp:
+        stage = Path(tmp)
+        token = _write_pack(stage, identity, frames, series, bindings, pulse, observe)
+        dest = root / token
+        if dest.exists():
+            # A crash can occur after the immutable pack rename but before current.json.
+            require(not dest.is_symlink(), "linked daily pack")
+            doc = runner.read_json(verified(dest / "manifest.json", token))
+            for name, digest in doc["files"].items():
+                verified(dest / name, digest)
+        else:
+            stage.rename(dest)
+        packs = editions(root)
+        if token in packs:
+            return dest
+        try:
+            runner.write_json(root / "current.json", dict(schema=SCHEMA, packs=[token, *packs]))
+        except BaseException:
+            (root / "current.json.tmp").unlink(missing_ok=True)
+            raise
+        return dest
+
+
+def _write_pack(
+    stage: Path,
+    identity: Row,
+    frames: Iterable[Row],
+    series: Path,
+    bindings: dict[str, Row],
+    pulse: Callable[[], None],
+    observe: Callable[[Row], None] | None,
+) -> str:
     pulse()
     with closing(DetailCatalog(stage, create=True)) as cat:
         count = write_days(
-            cat, frames, series, bindings, pulse, tp_starts=identity.get("tp_starts", False)
+            cat,
+            frames,
+            series,
+            bindings,
+            pulse,
+            tp_starts=identity.get("tp_starts", False),
+            observe=observe,
         )
         cat.commit(identity, complete=True)
     with closing(DetailCatalog(stage)) as check:
@@ -287,7 +426,4 @@ def publish(
     for name in (*files, "manifest.json"):
         (stage / name).chmod(0o644)
     stage.chmod(0o755)
-    dest = root / token
-    stage.rename(dest)
-    runner.write_json(root / "current.json", dict(schema=SCHEMA, packs=[token, *editions(root)]))
-    return dest
+    return token

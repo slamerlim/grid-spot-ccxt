@@ -122,7 +122,7 @@ def _verify_packet(folder: Path, packed: Path) -> list[Row]:
         b = audit._Book(
             DATES[n] + (n // 12) * 365 * DAY,
             days,
-            True,
+            r["delay"],
             "skip",
             r.get("freshness"),
             r.get("tp_level"),
@@ -144,6 +144,15 @@ def _verify_packet(folder: Path, packed: Path) -> list[Row]:
         if b.minute is not None:
             exits["minute_wait"] = b.minute.summary()
         summary = _scenario(r, d, exits)
+        if b.independent:
+            # Empty start, one aggregate SELL closes the whole position.
+            entries = sum(v["sell"] for v in r["venues"].values()) + len(b.open)
+            additions = sum(v["buy"] for v in r["venues"].values()) - entries
+            require(
+                additions >= 0 and not (b.strategy.get("first_buy_only_v1") and additions),
+                "unmatched entries and fills",
+            )
+            summary.update(first_buys=entries, grid_additions=additions, open_at_end=len(b.open))
         if "minute_wait" in exits:
             wait = exits["minute_wait"]["total"]
             require(
@@ -161,7 +170,13 @@ def _verify_packet(folder: Path, packed: Path) -> list[Row]:
 
 
 def _rank(
-    cases: list[Row], *, minute: bool = False, independent: bool = False, top: bool = False
+    cases: list[Row],
+    *,
+    minute: bool = False,
+    independent: bool = False,
+    top: bool = False,
+    families: bool = False,
+    rolling: tuple[Any, ...] = (),
 ) -> list[Row]:
     from scripts import stability_minute as current
 
@@ -173,7 +188,13 @@ def _rank(
 
         require(minute, "independent TP requires minute replay")
         arms, ids = stability_independent.ARMS, stability_independent.BY_ID
-        if top:
+        if rolling:
+            arms, ids = rolling, {a.config()["id"]: a for a in rolling}
+        elif families:
+            from scripts import stability_families
+
+            arms, ids = stability_families.ARMS, stability_families.BY_ID
+        elif top:
             from scripts import stability_top_leaders
 
             arms, ids = stability_top_leaders.ARMS, stability_top_leaders.BY_ID
@@ -198,6 +219,10 @@ def _rank(
         rates = [F(x["rate"]) for x in paths]
         complete = all(x["active"] == x["possible"] for x in paths)
         stress = {k: str(max(F(x[k]) for x in paths)) for k in ("dd", "jump", "width", "hold")}
+        if families or rolling:
+            stress["day_loss_pct"] = str(
+                max(max(F(), -100 * F(x["worst"]) / F(x["peak"])) for x in paths)
+            )
         if minute:
             waits = [
                 F(x["wait"]["mean_minutes"]) for x in paths if x["wait"]["mean_minutes"] is not None
@@ -223,6 +248,7 @@ def _rank(
     def key(x: Row) -> tuple[Any, ...]:
         stability = (
             F(x["dd"]),
+            F(x.get("day_loss_pct", 0)),
             F(x["width"]),
             F(x["jump"]),
             x["duration"],
@@ -423,8 +449,8 @@ def _report(cases: list[Row], ranking: list[Row], rows: list[Row]) -> str:
             "У всех четырёх сохранены правила выхода годового лидера. При передаче биржевой заявки "
             "глобальному TP её цена сохраняется. У остальных применяется "
             "обновление на общем сигнале "
-            "и однократный пересмотр оставшейся заявки через час. Заявка на докупку только одна, "
-            "после исполнения следующую можно поставить с новой минуты. "
+            "и однократный пересмотр оставшейся заявки через час. "
+            "Для исполнения BUY требуется строгое пересечение выставленного уровня. "
             "Пройденные уровни пропускаются.",
             "",
             "## Покрытие и число сделок",
@@ -473,7 +499,7 @@ def _report(cases: list[Row], ranking: list[Row], rows: list[Row]) -> str:
             "Повторные сценарии используют одну историю. Исполнения проверены по исходным свечам, "
             "лотам, торговым правилам и комиссиям. Дневные остатки, RP, "
             "время удержания и события TP "
-            "сверены с итогами движка. S01 сверена с R2 в обоих окнах и порядках.",
+            "сверены с итогами движка.",
             "",
             "Историческая модель предполагает полное исполнение LIMIT при строгом пересечении. "
             "Для первого входа принята цена текущего наблюдения с учётом шага биржи. "

@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -28,10 +29,8 @@ from scripts.research_sweep_reference import VENUES, fixture_sources, matrix, ve
 
 DEFAULT_ROOT = Path("/opt/grid-runs/research-sweep-20261119")
 DEFAULT_HEAVY_LOCK = Path("/opt/grid-runs/.research-heavy.lock")
-DEFAULT_BINARY = Path("/opt/grid-builds/module1/research-sweep-release/grid_backtest")
-DEFAULT_MATRIX_BINARY = Path(
-    "/opt/grid-builds/module1/research-sweep-selected-bin-v6/grid_backtest"
-)
+DEFAULT_BINARY = Path("/opt/grid-builds/module1/research-current/grid_backtest")
+DEFAULT_MATRIX_BINARY = DEFAULT_BINARY
 DEFAULT_DETAIL_BINARY = Path("/opt/grid-builds/results-detail/grid_backtest")
 LIMITS = {
     "rss_bytes": 64 * 1024**3,
@@ -60,6 +59,17 @@ EXECUTION_DEFAULTS: dict[str, Any] = {
 EXECUTION_KEYS = tuple(EXECUTION_DEFAULTS)
 _ACTIVE_LOCK_FD: int | None = None
 _ACTIVE_JOB_ROOT: Path | None = None
+_WORKER_FD: ContextVar[int | None] = ContextVar("replay_worker_fd", default=None)
+
+
+@contextlib.contextmanager
+def worker_grant(fd: int) -> Iterator[None]:
+    """Only the owning packet and its retries inherit this scheduling channel."""
+    token = _WORKER_FD.set(fd)
+    try:
+        yield
+    finally:
+        _WORKER_FD.reset(token)
 
 
 class Blocked(ValueError):
@@ -358,6 +368,12 @@ def freeze_study(preparation: Path, binary: Path, output: Path) -> Path:
         code_root / "scripts/research_sweep_benchmark.py",
         code_root / "scripts/research_sweep_differential.py",
         code_root / "scripts/research_sweep_verify.py",
+        code_root / "src/grid/instruments.py",
+        code_root / "src/grid/instrument_policy.json",
+        code_root / "cpp/backtest/instrument_policy.hpp",
+        code_root / "cpp/backtest/instrument_policy.cpp",
+        code_root / "cpp/backtest/instrument_policy_data.hpp.in",
+        code_root / "cpp/backtest/sweep_selection_features.cpp",
         code_root / "cpp/backtest/sweep.cpp",
         code_root / "cpp/backtest/sweep_balance_scope.inc",
         code_root / "cpp/backtest/sweep_balance_observer.inc",
@@ -415,6 +431,17 @@ def study_code_identity(path: Path) -> str:
     ).hexdigest()
 
 
+def require_instrument_policy(binary: Path) -> None:
+    """Refuse old binaries before spending hours on an incompatible spot universe."""
+    from grid.instruments import INSTRUMENT_POLICY_SHA256
+
+    check = subprocess.run(
+        [str(binary), "instrument-policy"], capture_output=True, timeout=10, check=False
+    )
+    if check.returncode or check.stdout.strip() != INSTRUMENT_POLICY_SHA256.encode():
+        raise ValueError("missing or mismatched instrument policy: rebuild grid_backtest")
+
+
 def engine_run(
     binary: Path,
     plan: dict[str, Any],
@@ -428,6 +455,15 @@ def engine_run(
     directory.mkdir(parents=True, exist_ok=True)
     resource_root = _ACTIVE_JOB_ROOT or directory
     check_resources(resource_observation(resource_root), plan["runtime_limits"])
+    # Plain synthetic fixtures can still compare old engines. An affected
+    # roster must never reach a legacy executable without the exclusion gate.
+    from grid.instruments import instrument_exclusion
+
+    if any(
+        instrument_exclusion(s["venue"], s["symbol"].partition("/")[0], s)
+        for s in plan.get("sources", ())
+    ):
+        require_instrument_policy(binary)
     plan_path = directory / "plan.json"
     command, launcher = _engine_command(binary, plan_path, plan)
     write_json(plan_path, plan)
@@ -457,11 +493,17 @@ def engine_run(
         (directory / "stdout.log").open("wb") as stdout,
         (directory / "stderr.log").open("wb") as stderr,
     ):
+        grant = _WORKER_FD.get()
+        env = os.environ.copy()
+        env.pop("GRID_REPLAY_WORKERS_FD", None)
+        if grant is not None:
+            env["GRID_REPLAY_WORKERS_FD"] = str(grant)
         child = subprocess.Popen(
             command,
             stdout=stdout,
             stderr=stderr,
-            pass_fds=(_ACTIVE_LOCK_FD,) if _ACTIVE_LOCK_FD is not None else (),
+            env=env,
+            pass_fds=tuple(fd for fd in (_ACTIVE_LOCK_FD, grant) if fd is not None),
         )
         previous: dict[int, Any] = {}
 
@@ -921,9 +963,33 @@ def prior_evidence(
     return accepted
 
 
-def _detail_checkpoint_prefix(original: Path) -> tuple[int, str]:
-    """Validate saved checkpoints and copy only their durable series prefix."""
-    valid: list[tuple[int, str]] = []
+def _verified_prefix(
+    path: Path, size: int, expected: str, destination: BinaryIO | None = None
+) -> None:
+    """Stream the checkpoint-bound bytes only, checking again during the copy."""
+    if type(size) is not int or size < 0 or path.is_symlink():
+        raise Blocked(f"invalid committed prefix for {path.name}")
+    digest = hashlib.sha256()
+    # Before the first UTC day closes the minute stream can be empty. The
+    # engine needs an actual empty file even then to verify the checkpoint.
+    if size or path.name != "minutes.bin.zst":
+        with path.open("rb") as source:
+            while size:
+                block = source.read(min(size, 1024**2))
+                if not block:
+                    raise Blocked(f"committed {path.name} truncated")
+                digest.update(block)
+                if destination is not None:
+                    destination.write(block)
+                size -= len(block)
+    if digest.hexdigest() != expected:
+        raise Blocked(f"committed {path.name} checksum mismatch")
+
+
+def _detail_checkpoint_prefixes(
+    original: Path, minutes: bool
+) -> tuple[str, dict[str, tuple[int, str]]]:
+    """Select the first intact snapshot with all its output prefixes together."""
     footer_start = b'],"payload_sha256":"'
     footer_size = len(footer_start) + 64 + 3
     for name in ("checkpoint.latest.json", "checkpoint.previous.json"):
@@ -954,25 +1020,15 @@ def _detail_checkpoint_prefix(original: Path) -> tuple[int, str]:
                 or json.loads(b"{" + footer[2:])["payload_sha256"] != digest.hexdigest()
             ):
                 continue
-            size = header["series_offset"]
-            if not isinstance(size, int) or size < 0:
-                continue
-            digest = hashlib.sha256()
-            with (original / "series.bin").open("rb") as handle:
-                remaining = size
-                while remaining:
-                    block = handle.read(min(remaining, 1024**2))
-                    if not block:
-                        raise ValueError("committed series truncated")
-                    digest.update(block)
-                    remaining -= len(block)
-            if digest.hexdigest() == header["series_sha256"]:
-                valid.append((size, digest.hexdigest()))
+            prefixes = {"series.bin": (header["series_offset"], header["series_sha256"])}
+            if minutes:
+                prefixes["minutes.bin.zst"] = (header["minute_offset"], header["minute_sha256"])
+            for filename, (size, expected) in prefixes.items():
+                _verified_prefix(original / filename, size, expected)
+            return name, prefixes
         except (OSError, ValueError, KeyError, TypeError):
             continue
-    if not valid:
-        raise Blocked("no intact detailed checkpoint with a verified output prefix")
-    return max(valid)
+    raise Blocked("no intact detailed checkpoint with a verified output prefix")
 
 
 def copy_checkpoint(binary: Path, source_output: Path, output: Path) -> dict[str, Any]:
@@ -985,49 +1041,40 @@ def copy_checkpoint(binary: Path, source_output: Path, output: Path) -> dict[str
     if binding.get("launcher", {"kind": "direct"}) != launcher:
         raise Blocked("resume NUMA launcher or policy differs from original")
     original = Path(plan["output_dir"])
+    minutes = bool(plan.get("minute_balances_v1"))
     binary_series = bool(
-        plan.get("detail_mode")
+        minutes
+        or plan.get("detail_mode")
         or plan.get("balance_statistics") in ("hourly", "daily")
         or plan.get("trade_trace_v1")
         or any(c.get("record_portfolio_phases_v1") for c in plan.get("configurations", []))
         or any("trigger" in c.get("rank_exit_v1", {}) for c in plan.get("configurations", []))
     )
-    filenames = (
-        "checkpoint.latest.json",
-        "checkpoint.previous.json",
-        "series.bin" if binary_series else "series.jsonl",
-        "trades.jsonl",
-    )
+    filenames = ["checkpoint.latest.json", "checkpoint.previous.json", "trades.jsonl"]
+    prefixes: dict[str, tuple[int, str]] = {}
+    if binary_series:
+        selected, prefixes = _detail_checkpoint_prefixes(original, minutes)
+        if selected == "checkpoint.previous.json":
+            filenames.remove("checkpoint.latest.json")
+    else:
+        filenames.append("series.jsonl")
     files = [original / name for name in filenames if (original / name).is_file()]
-    committed_series = _detail_checkpoint_prefix(original) if binary_series else None
+    files.extend(original / name for name in prefixes)
     if not any(path.name.startswith("checkpoint.") for path in files):
         raise Blocked("no saved checkpoint to resume")
     target = output / "engine"
     target.mkdir()
     observed = resource_observation(_ACTIVE_JOB_ROOT or output)
     projected = sum(
-        committed_series[0]
-        if path.name == "series.bin" and committed_series
-        else path.stat().st_size
-        for path in files
+        prefixes[path.name][0] if path.name in prefixes else path.stat().st_size for path in files
     )
     observed["artifact_bytes"] += projected
     observed["free_disk_bytes"] -= projected
     check_resources(observed, plan["runtime_limits"])
     for path in files:
-        if path.name == "series.bin" and committed_series is not None:
-            with path.open("rb") as source, (target / path.name).open("xb") as destination:
-                remaining, expected_digest = committed_series
-                digest = hashlib.sha256()
-                while remaining:
-                    block = source.read(min(remaining, 1024**2))
-                    if not block:
-                        raise Blocked("committed detailed series changed during copying")
-                    digest.update(block)
-                    destination.write(block)
-                    remaining -= len(block)
-                if digest.hexdigest() != expected_digest:
-                    raise Blocked("committed detailed series checksum changed during copying")
+        if path.name in prefixes:
+            with (target / path.name).open("xb") as destination:
+                _verified_prefix(path, *prefixes[path.name], destination)
                 destination.flush()
                 os.fsync(destination.fileno())
         else:

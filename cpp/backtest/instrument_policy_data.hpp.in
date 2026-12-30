@@ -1,0 +1,5 @@
+#pragma once
+namespace grid {
+inline constexpr char instrument_policy_json[] = R"policy(@GRID_INSTRUMENT_POLICY@)policy";
+inline constexpr char instrument_digest[] = "@GRID_INSTRUMENT_SHA256@";
+}

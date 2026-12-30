@@ -624,3 +624,11 @@ def test_matched_preplaced_order_design(tmp_path: Path) -> None:
         _validate_panel([dict(rows[0], resting_buys=4), *rows[1:]])
     with pytest.raises(ValueError):
         _check_panel(rows, "grid-stability-v9", [18, 12])
+
+
+def test_new_grid_rows_validate_separately_from_archived_controls() -> None:
+    for sample in (_corrected(), _neighbors()):
+        rows = [dict(r, delay=False) for r in sample]
+        assert set(sv._match(rows)) == set(sv._match(sample))
+        with pytest.raises(ValueError, match="mixed BUY execution"):
+            sv._match([sample[0], *rows[1:]])

@@ -1,0 +1,5 @@
+# Catch completed local studies even if the original runner exited before publication.
+SHELL=/bin/sh
+PATH=/usr/local/bin:/usr/bin:/bin
+MAILTO=""
+*/2 * * * * root cd /opt/grid && umask 077 && PYTHONPATH=/opt/grid:/opt/grid/src OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/flock -n -E 0 /opt/grid-runs/results-viewer-ssh/catalog/.pending.lock /usr/bin/systemd-cat -t grid-gallery-publish /opt/grid-tools/results-viewer/bin/python -uB -m scripts.auto_publish_gallery --pending

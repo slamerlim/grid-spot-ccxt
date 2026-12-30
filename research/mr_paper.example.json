@@ -1,0 +1,46 @@
+{
+  "configuration": {
+    "exchange_tp_pct": "5.0",
+    "global_tp_pct": "3",
+    "grid_depth_pct": "60",
+    "id": "P12-A-w030-s07-paper",
+    "independent_minute_tp_cycles_v1": true,
+    "portfolio_selection_v1": {
+      "one_per_venue": true,
+      "score": "protected",
+      "top_k": 220,
+      "weight": "fixed"
+    },
+    "prepost_full_grid_v1": true,
+    "record_portfolio_phases_v1": true,
+    "step_pct": "3",
+    "tp_freshness_v1": "portfolio",
+    "tp_pct": "8.0",
+    "equity_tp_v1": true,
+    "mr_v1": {
+      "lower_entry": true,
+      "trail_minutes": 5,
+      "trail_minimum": true,
+      "carry_gaps": true,
+      "confirm_minutes": 15,
+      "sigma_days": 7,
+      "wick_rank": true,
+      "wick_signal": "either",
+      "spacing": "narrow",
+      "wick_days": 30
+    }
+  },
+  "strategy_plan_options": {
+    "execution_model": "limit_orders_v1",
+    "grid_buy_policy_v2": "skip",
+    "matrix_kind": "aggregate_tp_v1",
+    "observed_bars_v1": true,
+    "release_closed_pairs_on_global_tp_v1": true,
+    "release_closed_pairs_on_venue_tp_v1": true,
+    "reprice_sell_on_new_minute_v1": true,
+    "reprice_sell_on_scope_tp_v1": true,
+    "selection_review_minutes": 60
+  },
+  "live_enabled": false,
+  "note": "Offline Python owner only. Final minute observations for ranking, fresh quotes and confirmed fills for orders. No historical funding or fill assumptions."
+}

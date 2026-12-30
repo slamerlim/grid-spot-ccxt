@@ -51,6 +51,9 @@ def feature_file(
     path: Path,
     sources: list[dict[str, Any]],
     observations: dict[str, list[Observation]],
+    *,
+    calendar: list[dict[str, Any]] | None = None,
+    resets: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Encode the documented wire format independently of the production writer."""
     ids = sorted(item["id"] for item in sources)
@@ -73,6 +76,8 @@ def feature_file(
             "sources": manifest_sources,
             "trade_source_ids": ids,
             "feature_contract": {"fixture": "invented_completed_observations"},
+            **({"token_units_v1": calendar} if calendar else {}),
+            **({"ticker_resets_v1": resets} if resets else {}),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -636,11 +641,60 @@ def test_rotation_checkpoint_and_relocated_feature_cache_match_uninterrupted_run
     assert trades(copied) == trades(full)
 
 
+def test_top_100_ranks_distinct_assets(tmp_path: Path, binary: Path) -> None:
+    markets = [source(tmp_path / "prices", "gate", f"COIN{i}", [100, 100]) for i in range(101)]
+    features = feature_file(
+        tmp_path / "features.bin",
+        markets,
+        {s["id"]: [observation((i + 1) / 1000)] for i, s in enumerate(markets)},
+    )
+    work = tmp_path / "top100"
+    selected = result(binary, plan_for(markets, work, features, top_k=100), work)[
+        "portfolio_selection"
+    ]
+    assert selected["top_k"] == len(selected["end_selected"]) == 100
+    assert {s["source_id"] for s in selected["end_selected"]} == {s["id"] for s in markets[1:]}
+
+
+@pytest.mark.parametrize("k", [200, 300])
+def test_wide_top_keeps_venue_seat_and_resumes(tmp_path: Path, binary: Path, k: int) -> None:
+    # More than 256 sources exercise the shared ranking's early stop. The
+    # lowest-scoring source wins the second venue's only reserved seat.
+    markets = [
+        source(tmp_path / "prices", "gate" if i else "okx", f"COIN{i}", [100, 90])
+        for i in range(max(258, k + 2))
+    ]
+    features = feature_file(
+        tmp_path / "features.bin",
+        markets,
+        {s["id"]: [observation((i + 1) / 1000)] for i, s in enumerate(markets)},
+    )
+    full = tmp_path / "full"
+    plan = plan_for(markets, full, features, top_k=k, score="protected")
+    plan.update(
+        trace=False, balance_statistics="summary", block_bytes=131072, wide_control_risk_v1=True
+    )
+    plan["configurations"][0]["portfolio_selection_v1"]["one_per_venue"] = True
+    expected = result(binary, plan, full)
+    selected = expected["portfolio_selection"]["end_selected"]
+    assert len(selected) == k
+    assert {s["source_id"] for s in selected} == {s["id"] for s in [markets[0], *markets[1 - k :]]}
+    reference = tmp_path / "reference"
+    slow = dict(plan, output_dir=str(reference / "engine"), selection_optimizations=False)
+    assert result(binary, slow, reference) == expected
+    paused, resumed = tmp_path / "paused", tmp_path / "resumed"
+    stopped = dict(plan, output_dir=str(paused / "engine"), stop_after_blocks=1)
+    runner.engine_run(binary, stopped, paused, expected_codes=(3,))
+    resumed.mkdir()
+    assert result(binary, runner.copy_checkpoint(binary, paused, resumed), resumed) == expected
+
+
 @pytest.mark.parametrize(
     "policy",
     [
         {"top_k": 0, "weight": "fixed", "score": "sigma"},
-        {"top_k": 93, "weight": "fixed", "score": "sigma"},
+        {"top_k": 301, "weight": "fixed", "score": "sigma"},
+        {"top_k": 2**32 + 200, "weight": "fixed", "score": "sigma"},
         {"top_k": 1, "weight": "unknown", "score": "sigma"},
         {"top_k": 1, "weight": "fixed", "score": "unknown"},
         {"top_k": 3, "weight": "fixed", "score": "sigma", "one_per_venue": "true"},
@@ -970,6 +1024,104 @@ def test_feature_publication_is_exclusive_and_preserves_failed_partial(
     assert failure.returncode != 0
     assert not bad_output.exists()
     assert Path(str(bad_output) + ".partial").is_file()
+
+
+def _unit_event(market: dict[str, Any], before: int, at: int, old: int, new: int) -> dict[str, Any]:
+    return dict(
+        id=market["id"],
+        sha256=market["sha256"],
+        before_ms=START + before * 60_000,
+        suspension_ms=START + (before + 1) * 60_000,
+        at_ms=START + at * 60_000,
+        old_units=old,
+        new_units=new,
+        url="https://example.org/test-token-swap",
+    )
+
+
+@pytest.mark.parametrize("observed", [False, True])
+def test_unit_changes_preserve_ranking_and_native_anchors(
+    tmp_path: Path, binary: Path, observed: bool
+) -> None:
+    # A 1000:1 consolidation, then a 1:10 split inside a bar. B is a control
+    # quoted in one unchanged denomination. Preserve the real 25% fall on A.
+    boundary = 720 * 60
+    split = boundary + 75
+    before = boundary - (145 if observed else 1)
+    minutes = [m for m in range(boundary + 180) if m <= before or m >= boundary]
+    prices = [100 + m // 60 % 2 if m < boundary else 75 + m // 60 % 2 for m in minutes]
+    native = [
+        p * (1 if m < boundary else 1000 if m < split else 100)
+        for m, p in zip(minutes, prices, strict=True)
+    ]
+    a = source(tmp_path / "prices", "gate", "A", native, minutes)
+    b = source(tmp_path / "prices", "gate", "B", prices, minutes)
+    events = [_unit_event(a, before, boundary, 1000, 1), _unit_event(a, split - 1, split, 1, 10)]
+    path, _ = prepare_feature_plan(tmp_path / "features", [a, b], 724)
+    plan = json.loads(path.read_bytes())
+    plan.update(
+        schema="grid-portfolio-selection-features-v2",
+        bar_minutes=60,
+        part_bytes=20000,
+        observed_bars_v1=observed,
+        token_units_v1=events,
+    )
+    runner.write_json(path, plan)
+    done = subprocess.run([binary, "selection-features", path], capture_output=True, check=True)
+    parts = json.loads(done.stdout)["parts"]
+    assert len(parts) > 1
+    rows: list[FeatureWire] = []
+    for part in parts:
+        file = Path(part["path"])
+        raw = file.read_bytes()
+        size = struct.unpack_from("<I", raw, 8)[0]
+        assert json.loads(raw[32 : 32 + size])["token_units_v1"] == events
+        decoded = decode_features(file)
+        for left, right in zip(decoded[a["id"]], decoded[b["id"]], strict=True):
+            assert left[:2] == right[:2] and left[3:] == right[3:]
+        rows.extend(decoded[a["id"]])
+    assert rows[721][3] == 15 and rows[721][6] == pytest.approx(1 - 75 / 101)
+    for i, price in [(720, 101), (721, 75000), (722, 7600)]:
+        assert rows[i][2] == struct.unpack("<I", struct.pack("<f", price))[0]
+
+
+def test_unit_change_features_require_matching_source_and_adjacent_minutes(
+    tmp_path: Path, binary: Path
+) -> None:
+    a = source(tmp_path / "prices", "gate", "A", [100, 99, 10000], [0, 1, 120])
+    event = _unit_event(a, 1, 120, 100, 1)
+    for i, events in enumerate(
+        [
+            [dict(event, sha256="00" * 32)],
+            [dict(event, before_ms=START)],
+            [dict(event, at_ms=START + 121 * 60_000)],
+            [dict(event, old_units=0)],
+            [event, event],
+        ]
+    ):
+        path, output = prepare_feature_plan(tmp_path / str(i), [a], 4)
+        plan = dict(json.loads(path.read_bytes()), token_units_v1=events)
+        runner.write_json(path, plan)
+        done = subprocess.run([binary, "selection-features", path], capture_output=True, timeout=30)
+        assert done.returncode != 0 and b"token action" in done.stderr
+        assert not output.exists()
+
+
+def test_unit_change_calendar_must_match_between_features_and_engine(
+    tmp_path: Path, binary: Path
+) -> None:
+    a = source(tmp_path / "prices", "gate", "A", [100, 99, 10000], [0, 1, 120])
+    event = _unit_event(a, 1, 120, 100, 1)
+    for i, calendar in enumerate([[], [event]]):
+        path, _ = prepare_feature_plan(tmp_path / f"features{i}", [a], 4)
+        if calendar:
+            runner.write_json(path, dict(json.loads(path.read_bytes()), token_units_v1=calendar))
+        receipt = produce_features(binary, path)
+        directory = tmp_path / f"job{i}"
+        job = plan_for([a], directory, {k: receipt[k] for k in ("path", "sha256", "plan_sha256")})
+        if not calendar:
+            job["token_units_v1"] = [event]
+        assert "token unit calendar" in run_failure(binary, job, directory)
 
 
 @pytest.mark.parametrize("minutes", [15, 30, 60, 120, 240])

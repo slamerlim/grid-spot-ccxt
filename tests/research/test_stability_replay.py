@@ -16,13 +16,12 @@ from .test_sweep_limit_orders import trades
 from .test_sweep_portfolio_selection import feature_file, observation, plan_for
 
 
-def fixture(tmp_path: Path, delay: bool) -> dict[str, Any]:
+def fixture(tmp_path: Path) -> dict[str, Any]:
     pair = source(tmp_path / "data", "gate", "A", [100, 90, 65, 65, 130], [0, 1, 5, 9, 10])
     feat = feature_file(tmp_path / "features.bin", [pair], {pair["id"]: [observation(0.3)]})
     plan = plan_for([pair], tmp_path / "complete", feat)
     plan.update(
         buy_age_tp_study_v1=True,
-        delay_buy_1m_v1=delay,
         balance_statistics="daily",
         joint_daily_v1=[[0, 1]],
         threads=2,
@@ -38,18 +37,14 @@ def fixture(tmp_path: Path, delay: bool) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("fixture_binary")
-@pytest.mark.parametrize("delay", [False, True])
-def test_delay_recovery_joint(tmp_path: Path, request: pytest.FixtureRequest, delay: bool) -> None:
+def test_recovery_joint(tmp_path: Path, request: pytest.FixtureRequest) -> None:
     binary = request.getfixturevalue("fixture_binary")
-    plan = fixture(tmp_path, delay)
+    plan = fixture(tmp_path)
     full = tmp_path / "complete"
     answer = runner.engine_run(binary, plan, full)["summary"]["configurations"]
     events = [x for x in trades(full) if x["config_id"] == "selection-fixture"]
     buys = [(F(x["price"]), x["timestamp_ms"] - START) for x in events if x["side"] == "BUY"]
-    if delay:
-        assert buys == [(F(100), 0), (F(90), 300000), (F(81), 541000)]
-    else:
-        assert buys == [(100, 0), (90, 300000), (81, 300000), (F("72.9"), 300000)]
+    assert buys == [(100, 0), (90, 300000), (81, 300000), (F("72.9"), 300000)]
     assert events[-1]["side"] == "SELL"
     assert F(events[-1]["quantity"]) == len(buys)
     assert F(events[-1]["price"]) == F(math.ceil(sum(p for p, _ in buys) * 115 / len(buys)), 100)
@@ -85,7 +80,7 @@ def test_delay_recovery_joint(tmp_path: Path, request: pytest.FixtureRequest, de
 def fresh_fixture(tmp_path: Path, policy: str, candles: list[tuple[int, ...]]) -> dict[str, Any]:
     import struct
 
-    plan = fixture(tmp_path, True)
+    plan = fixture(tmp_path)
     pair = source(tmp_path / "data", "gate", "A", [100] * len(candles))
     path = Path(pair["path"])
     path.write_bytes(
@@ -108,7 +103,7 @@ def test_grid_activation_and_recovery(
 ) -> None:
     binary = request.getfixturevalue("fixture_binary")
     plan = fresh_fixture(
-        tmp_path, policy, [(100,) * 4, (85,) * 4, (90, 90, 80, 85), (91, 91, 89, 90), (130,) * 4]
+        tmp_path, policy, [(100,) * 4, (75,) * 4, (73, 75, 70, 73), (82, 82, 80, 81), (130,) * 4]
     )
     full = tmp_path / "complete"
     answer = runner.engine_run(binary, plan, full)["summary"]["configurations"]
@@ -117,12 +112,13 @@ def test_grid_activation_and_recovery(
         for x in _raw_frames(full / "engine/series.bin")
         if x["kind"] == "portfolio_phase_v1" and x["config_id"] == "selection-fixture"
     ]
-    first = events[1]
+    assert F(events[1]["fills"][0][2]) == 90
+    first = events[2]
     assert first["at"] == START + (182000 if policy == "wait" else 122000)
-    assert F(first["fills"][0][2]) == (90 if policy == "wait" else 81)
+    assert F(first["fills"][0][2]) == (81 if policy == "wait" else F("72.9"))
     posted, mark = first["audit"][0][6:]
     assert posted == START + (180000 if policy == "wait" else 60000)
-    assert F(mark) == (91 if policy == "wait" else 85)
+    assert F(mark) == (82 if policy == "wait" else 75)
     assert events[-1]["fills"][0][1] is False
     partial = tmp_path / "partial"
     runner.engine_run(
@@ -141,7 +137,7 @@ def test_grid_activation_and_recovery(
 
 
 @pytest.mark.parametrize("policy", ["wait", "skip"])
-def test_same_minute_sale_does_not_clear_cooldown(
+def test_same_minute_sale_can_reopen(
     tmp_path: Path, request: pytest.FixtureRequest, policy: str
 ) -> None:
     binary = request.getfixturevalue("fixture_binary")
@@ -152,7 +148,7 @@ def test_same_minute_sale_does_not_clear_cooldown(
     assert [(x["side"], x["timestamp_ms"] - START) for x in events] == [
         ("BUY", 0),
         ("SELL", 1000),
-        ("BUY", 62000),
+        ("BUY", 2000),
     ]
 
 
@@ -183,7 +179,7 @@ def test_neighbor_controls_change_one_parameter() -> None:
             }
             for k in (16, 18, 14)
         ]
-        configs = [arm(c, seats, False) for seats in (True, False) for c in legs]
+        configs = [arm(c, seats) for seats in (True, False) for c in legs]
         for c in configs:
             c["id"] += "-v2-skip"
         neighbors(configs, high)
@@ -219,7 +215,7 @@ def test_freshness_changes_only_signal_policy(
             a = plans[f"{n}-{order}-fresh"]
             b = plans[f"{n}-{order}-zero"]
             assert b == dict(a, stale_zero_tp_v1=True)
-            assert a["delay_buy_1m_v1"] and a["grid_buy_policy_v2"] == "skip"
+            assert "delay_buy_1m_v1" not in a and a["grid_buy_policy_v2"] == "skip"
             assert len(a["configurations"]) == 6
 
 
@@ -237,7 +233,7 @@ def test_split_tp_has_identical_books_and_disjoint_portfolio_pairs(
     plans = study.make_inputs(tmp_path / "grid_backtest", tmp_path, scopes=True)
     assert len(plans) == 4
     for plan in plans.values():
-        assert plan["delay_buy_1m_v1"] and plan["grid_buy_policy_v2"] == "skip"
+        assert "delay_buy_1m_v1" not in plan and plan["grid_buy_policy_v2"] == "skip"
         assert "stale_zero_tp_v1" not in plan
         configs = plan["configurations"]
         assert len(configs) == len({r["id"] for r in configs}) == 8
@@ -354,3 +350,30 @@ def test_width_preserves_control_and_changes_only_b_top_k() -> None:
             portfolio_selection_v1=dict(b["portfolio_selection_v1"], top_k=k),
         )
     assert variants[4] == b and originals[0]["portfolio_selection_v1"]["top_k"] == 18
+
+
+def test_archive_templates_do_not_enable_buy_cooldown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import run_stability as study
+
+    original: dict[str, Any] = {"delay_buy_1m_v1": True}
+    legs = [{"id": k, "portfolio_selection_v1": {"one_per_venue": True}} for k in ("A", "B", "C")]
+    monkeypatch.setattr(study, "inputs", lambda: (original, legs))
+    plans = study.make_inputs(tmp_path / "engine", tmp_path)
+    assert original == {"delay_buy_1m_v1": True}
+    assert set(plans) == {
+        f"{n}-{order}-{policy}"
+        for n in (12, 24)
+        for order in ("ohlc", "olhc")
+        for policy in ("wait", "skip")
+    }
+    for name, plan in plans.items():
+        assert "delay_buy_1m_v1" not in plan
+        assert name.endswith(plan["grid_buy_policy_v2"])
+        assert all("-delay" not in c["id"] for c in plan["configurations"])
+    for target in (plan, plan["configurations"][0]):
+        target["delay_buy_1m_v1"] = True
+        with pytest.raises(ValueError, match="archived BUY cooldown"):
+            study.replay(tmp_path, tmp_path / "engine", plans)
+        del target["delay_buy_1m_v1"]

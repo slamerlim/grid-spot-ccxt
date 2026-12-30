@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import argparse
 import signal
+import stat
 import tempfile
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from collections.abc import Callable
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    Future,
+    ProcessPoolExecutor,
+    ThreadPoolExecutor,
+    as_completed,
+    wait,
+)
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -16,8 +25,11 @@ from scripts import research_sweep as run
 from scripts.research_accounting_output import require
 from scripts.results_accounting import verified
 from scripts.run_daily_balances import (
+    GIB,
+    THREADS,
     Batch,
     ReplayMemory,
+    ReplaySlots,
     _retain_attempt,
     replay_plan,
     run_packet,
@@ -153,14 +165,17 @@ def inputs() -> tuple[Row, list[Row]]:
     return baseline, legs
 
 
-def arm(leg: Row, seats: bool, delay: bool) -> Row:
+def current_plan(template: Row) -> Row:
+    """Copy a verified archive template without the obsolete minute cooldown."""
+    return {k: v for k, v in template.items() if k != "delay_buy_1m_v1"}
+
+
+def arm(leg: Row, seats: bool) -> Row:
     policy = leg["portfolio_selection_v1"].copy()
     cid = leg["id"]
     if not seats:
         require(policy.pop("one_per_venue") is True, "parent seat rule")
         cid = cid.replace("-venue-seats", "-global")
-    if delay:
-        cid += "-delay"
     return dict(leg, id=cid, portfolio_selection_v1=policy)
 
 
@@ -188,7 +203,6 @@ def neighbors(configs: list[Row], high: bool) -> None:
 def make_inputs(
     binary: Path,
     root: Path,
-    strict_grid: bool = False,
     vary: bool = False,
     freshness: bool = False,
     scopes: bool = False,
@@ -201,22 +215,19 @@ def make_inputs(
     shared = adds or width or ladder is not None
     split = scopes or cycles or shared
     out = {}
-    for n, order, delay in JOBS:
-        if split and not delay:
+    for n, order, alternate in JOBS:
+        if split and not alternate:
             continue
-        policy = None
-        if strict_grid or vary or freshness or split:
-            policy = "skip" if delay or vary or freshness else "wait"
-        name = f"{n}-{order}-{policy or ('delay' if delay else 'normal')}"
-        configs = [arm(leg, seats, delay and not policy) for seats in (True, False) for leg in legs]
-        if policy:
-            for config in configs:
-                config["id"] += "-v2-" + policy
+        policy = "skip" if alternate or vary or freshness else "wait"
+        name = f"{n}-{order}-{policy}"
+        configs = [arm(leg, seats) for seats in (True, False) for leg in legs]
+        for config in configs:
+            config["id"] += "-v2-" + policy
         if vary:
-            neighbors(configs, delay)
-            name = f"{n}-{order}-{'high' if delay else 'low'}"
+            neighbors(configs, alternate)
+            name = f"{n}-{order}-{'high' if alternate else 'low'}"
         if freshness:
-            name = f"{n}-{order}-{'zero' if delay else 'fresh'}"
+            name = f"{n}-{order}-{'zero' if alternate else 'fresh'}"
         if scopes:
             name = f"{n}-{order}-scopes"
             # Each pair shares the same selection, calendar and settings. Its two
@@ -242,12 +253,11 @@ def make_inputs(
         job = Batch(
             binary,
             dict(
-                plan,
+                current_plan(plan),
                 start_ms=start,
                 end_ms=end,
-                delay_buy_1m_v1=bool(policy) or delay,
-                **({"grid_buy_policy_v2": policy} if policy else {}),
-                **({"stale_zero_tp_v1": True} if freshness and delay else {}),
+                grid_buy_policy_v2=policy,
+                **({"stale_zero_tp_v1": True} if freshness and alternate else {}),
                 **({"shared_joint_right_v1": True} if shared else {}),
                 joint_daily_v1=[[i, len(configs) - 1] for i in range(len(configs) - 1)]
                 if shared
@@ -264,38 +274,215 @@ def make_inputs(
     return out
 
 
+def publish_to_gallery(root: Path) -> None:
+    """Publish audited standalone runs. The search queue publishes its own iterations."""
+    if ROOT not in root.resolve().parents:
+        return
+    try:
+        from scripts.publish_stability_gallery import LEADER_SCHEMA, STUDIES
+
+        schema = run.read_json(root / "study.json")["schema"]
+        if schema in STUDIES or schema == LEADER_SCHEMA:
+            from scripts.auto_publish_gallery import publish_completed
+
+            publish_completed(root)
+    except Exception as error:
+        # A viewer failure must not turn a verified replay into a failed simulation.
+        print("Gallery failed", root.name, repr(error), flush=True)
+
+
 def status(root: Path, state: str, **fields: Any) -> None:
     run.write_json(root / "status.json", dict(status=state, updated=time.time(), **fields))
+    if state == "COMPLETE" and "verified_rows" in fields and "receipt" in fields:
+        publish_to_gallery(root)
 
 
-def replay(root: Path, binary: Path, plans: dict[str, Row], *, readers: int = READERS) -> None:
+def _schedule(
+    pool: ThreadPoolExecutor,
+    packet: Callable[[str], None],
+    plans: dict[str, Row],
+    readers: int,
+    engine_threads: int,
+    memory: ReplayMemory,
+    stopped: threading.Event,
+    on_verified: Callable[[str], None] | None,
+) -> None:
+    """Launch the first packet fitting both remaining budgets as each reader finishes."""
+    max_readers = 8 if memory.shared_readonly else READERS
+    require(1 <= readers <= max_readers and 1 <= engine_threads <= THREADS, "invalid replay limits")
+    pending: dict[str, tuple[int, int]] = {}
+    for name, plan in plans.items():
+        threads = plan["threads"]
+        rss = plan["runtime_limits"]["rss_bytes"] - memory.shared_readonly
+        require(
+            0 < threads <= engine_threads and 0 < rss <= memory.free,
+            f"packet exceeds replay limits: {name}",
+        )
+        pending[name] = threads, rss
+
+    slots = ReplaySlots(
+        {name: (plan["threads"], len(plan["configurations"])) for name, plan in plans.items()},
+        engine_threads,
+    )
+
+    def execute_packet(name: str) -> None:
+        with slots.packet(name):
+            packet(name)
+
+    # The scheduler packs initial quotas. ReplayMemory still owns actual reservations
+    # and serializes larger retries when an engine exceeds its first allowance.
+    free_threads, free_bytes = engine_threads, memory.free
+    active: dict[Future[None], tuple[str, int]] = {}
+    while pending or active:
+        if stopped.is_set():
+            raise InterruptedError("replay stopped")
+        starting: list[tuple[str, int]] = []
+        for name, (threads, rss) in list(pending.items()):
+            if len(active) + len(starting) == readers or stopped.is_set():
+                break
+            if threads <= free_threads and rss <= free_bytes:
+                del pending[name]
+                starting.append((name, rss))
+                free_threads -= threads
+                free_bytes -= rss
+        if stopped.is_set() or not (active or starting):
+            raise InterruptedError("replay stopped")
+        # New packets have first claim on released slots. What cannot start
+        # another reader is available to all engines already in flight.
+        admitted = [name for name, _ in (*active.values(), *starting)]
+        slots.lend(admitted)
+        free_threads = engine_threads - sum(slots.widths[n] for n in admitted)
+        for name, rss in starting:
+            active[pool.submit(execute_packet, name)] = name, rss
+        finished, _ = wait(active, return_when=FIRST_COMPLETED)
+        for future in finished:
+            name, rss = active.pop(future)
+            future.result()
+            free_threads += slots.widths[name]
+            free_bytes += rss
+            if on_verified is not None:
+                on_verified(name)
+
+
+def _shared_feature_bytes(plans: dict[str, Row]) -> int:
+    first = next(iter(plans.values()))
+    parts = first["selection_features"]["parts"]
+    files = [Path(p["path"]).stat() for p in parts]
+    require(
+        bool(parts)
+        and all(p["selection_features"]["parts"] == parts for p in plans.values())
+        and all(len(p["sha256"]) == 64 for p in parts)
+        and all(stat.S_ISREG(f.st_mode) for f in files)
+        and len({(f.st_dev, f.st_ino) for f in files}) == len(parts),
+        "mismatched shared features",
+    )
+    # FeatureReader hashes the entire PROT_READ mapping before replay. The
+    # windows runs share 14.17 GiB of selection parts. Keep at least 1 GiB
+    # of that estimate per reader and charge each GRIDWIN1 table in full.
+    size = sum(f.st_size for f in files)
+    shared = min(10 * GIB, size)
+    windows = first.get("windows_features_v1")
+    # Minute packets may differ in the wick window table. Only the identical
+    # selection parts checked above receive any shared memory credit. Both
+    # window mappings remain fully charged within each reader's own quota.
+    minute = all(p.get("minute_balances_v1") is True for p in plans.values())
+    if windows and (minute or all(p.get("windows_features_v1") == windows for p in plans.values())):
+        shared = max(shared, min(13 * GIB, size - GIB))
+    return shared
+
+
+def _feature_memory(plans: dict[str, Row], *, shared: bool = True) -> ReplayMemory:
+    # All native -22 workers share one 8 GiB budget inside the 90 GiB limit.
+    packing = 8 * GIB if any(p.get("minute_balances_v1") for p in plans.values()) else 0
+    if not shared:
+        return ReplayMemory(pack_bytes=packing)
+    # Each listing horizon and quote universe has a separate verified mapping.
+    # Credit only the smaller shared size and reserve it once per horizon.
+    groups: dict[tuple[int, bool], dict[str, Row]] = {}
+    for name, plan in plans.items():
+        key = plan.get("listing_days_v1", 30), plan.get("all_quote_listings_v1", False)
+        require(key[0] in (7, 30, 90), "unknown listing horizon")
+        groups.setdefault(key, {})[name] = plan
+    return ReplayMemory(
+        min(_shared_feature_bytes(group) for group in groups.values()),
+        shared_groups=len(groups),
+        pack_bytes=packing,
+    )
+
+
+def replay(
+    root: Path,
+    binary: Path,
+    plans: dict[str, Row],
+    *,
+    readers: int = READERS,
+    calibration_records: dict[tuple[int, int], int] | None = None,
+    engine_threads: int | None = None,
+    window_records: dict[str, int] | None = None,
+    on_verified: Callable[[str], None] | None = None,
+    packet_binaries: dict[str, Path] | None = None,
+    overlap_audit: bool = False,
+    audit_workers: int = 1,
+    shared_features: bool = False,
+) -> None:
+    """With a thread budget, dispatch continuously and notify the caller after each receipt."""
+    require(engine_threads is not None or on_verified is None, "callback requires replay limits")
+    require(
+        packet_binaries is None or packet_binaries.keys() == plans.keys(), "packet binary roster"
+    )
+    require(not overlap_audit or on_verified is not None, "missing packet audit")
+    require(
+        audit_workers == 1 or (overlap_audit and 1 < audit_workers <= readers),
+        "invalid packet audit concurrency",
+    )
+    require(
+        all(
+            "delay_buy_1m_v1" not in spec
+            for plan in plans.values()
+            for spec in (plan, *plan["configurations"])
+        ),
+        "archived BUY cooldown cannot be replayed",
+    )
     stopped = threading.Event()
-    memory = ReplayMemory()
+    memory = _feature_memory(plans, shared=shared_features)
     lock = threading.Lock()
     done: list[str] = []
 
+    from scripts.mr_xt import source_count
+
+    budget = THREADS if engine_threads is None else engine_threads
+
     def packet(name: str) -> None:
         folder = root / name
+        executable = binary if packet_binaries is None else packet_binaries[name]
         plan = plans[name]
         receipt = folder / "verified.json"
         if receipt.exists():
             outcome = run.read_json(receipt)
         else:
             if (folder / "execution-start.json").exists():
-                plan = dict(plan, resume=_retain_attempt(binary, folder))
-            outcome = run_packet(binary, plan, folder, memory, stopped)
+                plan = dict(plan, resume=_retain_attempt(executable, folder))
+            outcome = run_packet(executable, plan, folder, memory, stopped)
         summary = outcome["summary"]
         window = "annual" if name.startswith("12-") else "continuous"
+        expected = (EXPECTED if window_records is None else window_records)[window]
+        if calibration_records is not None:
+            start, end = plan["start_ms"], plan["end_ms"]
+            require(
+                end - start == 30 * 86_400_000 and end == WINDOWS[window][0],
+                "calibration must strictly precede the evaluation window",
+            )
+            expected = calibration_records[start, end]
         actual = run.read_json(verified(folder / "plan.json", outcome["plan_sha256"]))
         require(
             actual == dict(plan, resume=actual["resume"], runtime_limits=actual["runtime_limits"])
-            and summary["build_sha256"] == outcome["binary_sha256"] == run.sha256(binary)
+            and summary["build_sha256"] == outcome["binary_sha256"] == run.sha256(executable)
             and summary["configuration_count"] == len(plan["configurations"])
-            and summary["source_count"] == 5212
+            and summary["source_count"] == source_count(plan)
             and summary["audit"]["source_sha256_verified"]
             and not summary["duration_stopped"]
             and summary["status"] == "COMPLETE_DIAGNOSTIC"
-            and summary["processed_records"] == EXPECTED[window]
+            and summary["processed_records"] == expected
             and summary["daily_balance_series_v1"]["workers"] == plan["threads"],
             "unverified execution",
         )
@@ -314,25 +501,56 @@ def replay(root: Path, binary: Path, plans: dict[str, Row], *, readers: int = RE
         }
         try:
             status(root, "RUNNING", completed=[], packets=len(plans))
-            with ThreadPoolExecutor(max_workers=readers) as pool:
-                list(pool.map(packet, plans))
+            with (
+                ThreadPoolExecutor(max_workers=readers) as pool,
+                ThreadPoolExecutor(max_workers=audit_workers) as audits,
+            ):
+                # Single callback by default. Concurrent callers must serialize
+                # publication. Keep the study lock through the final receipt.
+                pending_audits: list[Future[None]] = []
+
+                def enqueue(name: str) -> None:
+                    assert on_verified is not None
+                    for ready in tuple(pending_audits):
+                        if ready.done():
+                            ready.result()
+                            pending_audits.remove(ready)
+                    pending_audits.append(audits.submit(on_verified, name))
+
+                try:
+                    _schedule(
+                        pool,
+                        packet,
+                        plans,
+                        readers,
+                        budget,
+                        memory,
+                        stopped,
+                        enqueue if overlap_audit else on_verified,
+                    )
+                    for future in as_completed(pending_audits):
+                        future.result()
+                except BaseException:
+                    # Signal live engines before waiting for executor shutdown.
+                    stopped.set()
+                    raise
         finally:
             run._ACTIVE_JOB_ROOT = previous
             for sig, handler in sigs.items():
                 signal.signal(sig, handler)
 
 
-def _collect(folder: Path, months: int, order: str, delay: bool, policy: str | None) -> list[Row]:
+def _collect(folder: Path, months: int, order: str, policy: str) -> list[Row]:
     from scripts.stability_metrics import collect
 
-    batch = collect(folder, months, order, delay, policy)
+    batch = collect(folder, months, order, policy)
     variant = folder.name.rsplit("-", 1)[-1]
     if variant in ("fresh", "zero"):
-        require(policy == "skip" and delay, "unexpected TP comparison policy")
+        require(policy == "skip", "unexpected TP comparison policy")
         for r in batch:
             r.update(freshness=variant, id=f"{r['id']}-{variant}")
     if variant in ("low", "high"):
-        require(policy == "skip" and delay, "unexpected neighbor policy")
+        require(policy == "skip", "unexpected neighbor policy")
         for r in batch:
             if r["family"] == "A":
                 suffix = "k14" if variant == "low" else "k18"
@@ -365,8 +583,7 @@ def publish(root: Path, plans: dict[str, Row]) -> None:
                 root / name,
                 n,
                 order,
-                plan["delay_buy_1m_v1"],
-                plan.get("grid_buy_policy_v2"),
+                plan["grid_buy_policy_v2"],
             )
         for name, task in tasks.items():
             status(root, "VERIFYING", current=name, verified_rows=len(rows))
@@ -410,7 +627,7 @@ def main() -> None:
     mode.add_argument(
         "--strict-grid",
         action="store_true",
-        help="compare wait and skip on fresh quotes",
+        help="compare wait and skip on fresh quotes (default)",
     )
     mode.add_argument(
         "--neighbors",
@@ -455,7 +672,6 @@ def main() -> None:
     plans = make_inputs(
         binary,
         root,
-        args.strict_grid,
         args.neighbors,
         args.tp_freshness,
         args.tp_scopes,
@@ -465,7 +681,9 @@ def main() -> None:
         args.tp_ladder,
     )
     manifest = dict(
-        schema="grid-stability-v1",
+        schema="grid-stability-v2",
+        grid_policies=["wait", "skip"],
+        skips_below_floor=False,
         parents=[list(p) for p in PARENTS],
         binary=run.sha256(binary),
         packets=list(plans),
@@ -478,21 +696,6 @@ def main() -> None:
         weights=[[1, 1], [1, 2]],
         joint_price_phases=True,
     )
-    if (
-        args.strict_grid
-        or args.neighbors
-        or args.tp_freshness
-        or args.tp_scopes
-        or args.tp_cycles
-        or args.tp_additions
-        or is_width
-    ):
-        manifest.update(
-            schema="grid-stability-v2",
-            grid_policies=["wait", "skip"],
-            cooldown="per_pair_until_next_minute",
-            skips_below_floor=False,
-        )
     if args.neighbors:
         manifest.update(
             schema="grid-stability-v3",
@@ -540,7 +743,6 @@ def main() -> None:
             b_top_k=[18, args.tp_ladder],
             resting_buys=[1, 2, 3],
             shared_c=True,
-            cooldown="new_orders_only_until_next_minute",
         )
     if args.tp_width:
         manifest.update(b_top_k=list(B_WIDTHS), b_control=18)

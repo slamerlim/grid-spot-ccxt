@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from grid.instruments import instrument_exclusion
+
 VENUES = ("okx", "htx", "gate", "xt", "bingx", "kucoin", "bitfinex")
 GAP_FREE_SCHEMA = "grid-research-sweep-selection-v2"
 REVIEWED_SCHEMA = "grid-research-sweep-selection-v3"
@@ -446,9 +448,14 @@ def _tick(raw: object, mode: object, name: str) -> str:
 
 
 def normalize_rules(
-    venue: str, symbol: str, entry: Mapping[str, Any], mode: object = None
+    venue: str,
+    symbol: str,
+    entry: Mapping[str, Any],
+    mode: object = None,
+    *,
+    _legacy_bingx: bool = False,
 ) -> dict[str, Any]:
-    """Normalize only agreed research minima/precision; unknown never means zero."""
+    """Normalize exact spot LIMIT rules. Legacy BingX applies only to frozen v4 evidence."""
     base, quote = symbol.split("/")
     if (entry.get("symbol"), entry.get("base"), entry.get("quote")) != (symbol, base, quote):
         raise ValueError("archive and market identity do not match")
@@ -459,7 +466,7 @@ def normalize_rules(
     info = entry.get("info") or {}
     if not isinstance(info, dict):
         info = {}
-    if venue == "htx" and ("etp" in str(info.get("tags", "")).lower() or info.get("underlying")):
+    if instrument_exclusion(venue, base, entry):
         raise ValueError("market metadata identifies a leveraged product")
     precision = entry.get("precision") or {}
     mode = entry.get("precision_mode", mode)
@@ -501,13 +508,36 @@ def normalize_rules(
             raise ValueError("OKX spot instrument rules disagree with unified rules")
         min_cost = "0"
         evidence["min_cost"] = NO_SEPARATE_COST_MINIMUM["okx"]
-    if venue == "bingx":
+    if venue == "bingx" and _legacy_bingx:
         native_amount = _decimal(info.get("minQty"), "BingX minQty", positive=True)
         if min_amount is not None and native_amount != _decimal(min_amount, "min_amount"):
             raise ValueError("BingX minQty disagrees with unified minimum")
         if _decimal(info.get("minNotional"), "BingX minNotional") != _decimal(min_cost, "min_cost"):
             raise ValueError("BingX minNotional disagrees with unified minimum")
         min_amount = info["minQty"]
+    elif venue == "bingx":
+        # Spot /common/symbols deprecates minQty and maxQty. The amount depends
+        # on this LIMIT's price. maxMarketNotional belongs to a different order type.
+        step = _decimal(info.get("stepSize"), "BingX stepSize", positive=True)
+        if step != Decimal(rules["amount_tick"]):
+            raise ValueError("BingX stepSize disagrees with unified amount precision")
+        if "tickSize" in info and _decimal(
+            info["tickSize"], "BingX tickSize", positive=True
+        ) != Decimal(rules["price_tick"]):
+            raise ValueError("BingX tickSize disagrees with unified price precision")
+        if "symbol" in info and info["symbol"] != entry.get("id"):
+            raise ValueError("BingX native symbol disagrees with unified market ID")
+        minimum = _decimal(info.get("minNotional"), "BingX minNotional", positive=True)
+        maximum = _decimal(info.get("maxNotional"), "BingX maxNotional", positive=True)
+        if minimum != _decimal(min_cost, "min_cost", positive=True):
+            raise ValueError("BingX minNotional disagrees with unified minimum")
+        unified_max = (limits.get("cost") or {}).get("max")
+        if unified_max is not None and maximum != _decimal(unified_max, "max_cost", positive=True):
+            raise ValueError("BingX maxNotional disagrees with unified maximum")
+        if maximum < minimum:
+            raise ValueError("BingX maxNotional below minNotional")
+        min_amount = step if min_amount is None else max(step, _decimal(min_amount, "min_amount"))
+        rules["max_cost"] = str(maximum)
     if venue == "bitfinex":
         if entry.get("exchange_listed") is not True:
             raise ValueError("Bitfinex exchange spot listing unavailable")
@@ -550,6 +580,45 @@ def normalize_rules(
     return rules
 
 
+def refresh_bingx_rules(sources: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Derive new research inputs from frozen spot catalogues without changing the roster."""
+    snapshots: dict[tuple[Path, str], dict[str, Any]] = {}
+    result = [dict(source) for source in sources]
+    for row in result:
+        if row["venue"] != "bingx":
+            continue
+        ref = row["rules_snapshot"]
+        path, digest = Path(ref["snapshot_path"]), ref["snapshot_sha256"]
+        if not isinstance(digest, str):
+            raise ValueError("missing BingX snapshot SHA-256")
+        if (path, digest) not in snapshots:
+            snapshot, _ = _review_file(path, digest, document=True)
+            assert snapshot is not None
+            if (
+                snapshot.get("schema") != 2
+                or snapshot.get("status") != "COLLECTED"
+                or snapshot.get("exchange") != "bingx"
+                or snapshot.get("historical_rules_verified") is not False
+                or not isinstance(snapshot.get("markets"), dict)
+            ):
+                raise ValueError("invalid frozen BingX spot catalogue")
+            snapshots[path, digest] = snapshot
+        snapshot = snapshots[path, digest]
+        symbol = row["symbol"]
+        if (
+            row["id"] != f"bingx:{symbol}"
+            or not symbol.endswith("/USDT")
+            or snapshot["ccxt_version"] != ref["ccxt_version"]
+            or snapshot["fetched_utc"] != ref["fetched_utc"]
+        ):
+            raise ValueError("BingX source or catalogue identity mismatch")
+        market = snapshot["markets"].get("USDT_" + symbol.removesuffix("/USDT"))
+        if not isinstance(market, dict):
+            raise ValueError(f"{row['id']}: missing frozen BingX spot market")
+        row["rules"] = normalize_rules("bingx", symbol, market, snapshot.get("precision_mode"))
+    return result
+
+
 def load_snapshots(directories: Sequence[Path]) -> dict[str, list[dict[str, Any]]]:
     result: dict[str, list[dict[str, Any]]] = {venue: [] for venue in VENUES}
     seen: set[str] = set()
@@ -577,19 +646,63 @@ def load_snapshots(directories: Sequence[Path]) -> dict[str, list[dict[str, Any]
     return result
 
 
+def _xt_paper_rules(
+    symbol: str, entry: dict[str, Any], snapshot: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Static sizing for new research only. No historical activity or order approval."""
+    from grid.exchange.models import ReadError, map_market
+    from grid.live.feed import _limits
+
+    info = entry.get("info")
+    if (
+        snapshot.get("exchange") != "xt"
+        or snapshot.get("schema") != 2
+        or snapshot.get("status") != "COLLECTED"
+        or snapshot.get("ccxt_version") not in (CCXT_VERSION, RESEARCH_CCXT_VERSION)
+        or entry.get("precision_mode", snapshot.get("precision_mode")) != 4
+        or entry.get("symbol") != symbol
+        or not symbol.endswith("/USDT")
+        or not isinstance(info, dict)
+        or info.get("type") != "normal"
+        or not {"plates", "tags"} <= info.keys()
+    ):
+        raise ValueError("invalid XT paper catalogue or market identity")
+    observed = datetime.fromisoformat(str(snapshot.get("fetched_utc")))
+    if observed.tzinfo is None:
+        raise ValueError("XT catalogue timestamp requires a time zone")
+    at = (observed - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
+    try:
+        obs = map_market(entry, "xt", 4, 1, time.monotonic_ns())
+        if obs.base_id.upper() != obs.base:
+            raise ValueError("unverified XT base alias")
+        rules, evidence = _limits(obs, entry, {}, at, paper=True, paper_assume_limit_gtc=True)
+    except ReadError as exc:
+        raise ValueError(f"invalid XT spot market: {exc}") from exc
+    # The sweep accepts quantity and notional caps, but cannot enforce price bands.
+    if "min_price" in rules or "max_price" in rules:
+        raise ValueError("XT price bounds unsupported by research")
+    return rules, dict(evidence, historical_protections_verified=False)
+
+
 def prepare_sources(
     dataset_root: Path,
     output_dir: Path,
     snapshot_dirs: Sequence[Path] = (),
     *,
     audit: bool = True,
+    xt_paper_rules_v1: bool = False,
     progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
+    if type(xt_paper_rules_v1) is not bool:
+        raise ValueError("XT paper rules require an explicit boolean")
     output_dir.mkdir(parents=True, exist_ok=True)
     scanner_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     rows = inventory_sources(dataset_root)
     _publish(output_dir / "inventory.json", rows)
     snapshots = load_snapshots(snapshot_dirs or DEFAULT_SNAPSHOT_DIRS)
+    if xt_paper_rules_v1:
+        # An older snapshot must never override a missing or denied current product.
+        snapshots["xt"] = snapshots["xt"][:1]
     blockers: list[dict[str, str]] = []
     completed: list[dict[str, Any]] = []
     with (output_dir / "sources.jsonl").open("x", encoding="utf-8") as report:
@@ -603,9 +716,14 @@ def prepare_sources(
                 if not isinstance(entry, dict):
                     continue
                 try:
-                    row["rules"] = normalize_rules(
-                        row["venue"], row["symbol"], entry, snapshot.get("precision_mode")
-                    )
+                    if row["venue"] == "xt" and xt_paper_rules_v1:
+                        row["rules"], row["xt_paper_rules_v1"] = _xt_paper_rules(
+                            row["symbol"], entry, snapshot
+                        )
+                    else:
+                        row["rules"] = normalize_rules(
+                            row["venue"], row["symbol"], entry, snapshot.get("precision_mode")
+                        )
                     row["rules_snapshot"] = {
                         name: snapshot.get(name)
                         for name in (
@@ -687,6 +805,8 @@ def prepare_sources(
         "universe_reduced": False,
         "scanner_sha256": scanner_sha256,
     }
+    if xt_paper_rules_v1:
+        manifest["xt_paper_rules_v1"] = True
     _publish(output_dir / "manifest.json", manifest)
     _publish(
         output_dir / "blockers.json",
@@ -1501,7 +1621,10 @@ def _current_rules_inputs(
 
 
 def _current_rules_derivation(
-    parent: Mapping[str, Any], snapshots: Mapping[str, Mapping[str, Any]]
+    parent: Mapping[str, Any],
+    snapshots: Mapping[str, Mapping[str, Any]],
+    *,
+    legacy_bingx: bool = False,
 ) -> dict[str, Any]:
     selected: list[dict[str, Any]] = []
     excluded = list(parent["excluded"])
@@ -1517,7 +1640,7 @@ def _current_rules_derivation(
             reason = "current_public_catalogue_not_active"
         else:
             try:
-                rules = normalize_rules(venue, symbol, market)
+                rules = normalize_rules(venue, symbol, market, _legacy_bingx=legacy_bingx)
             except (TypeError, ValueError) as exc:
                 reason = f"current_public_rules_invalid: {str(exc)[:240]}"
         if reason is not None:
@@ -1619,6 +1742,7 @@ def select_current_rules_sources(
         "universe_reduced": True,
         "rules_collection": {
             "ccxt_version": RESEARCH_CCXT_VERSION,
+            "bingx_limit_notional_v1": True,
             "snapshots": [
                 {
                     "exchange": venue,
@@ -1669,6 +1793,7 @@ def verify_current_rules_selection(manifest: Mapping[str, Any]) -> None:
     if (
         not isinstance(collection, dict)
         or collection.get("ccxt_version") != RESEARCH_CCXT_VERSION
+        or collection.get("bingx_limit_notional_v1", True) is not True
         or not isinstance(snapshots, list)
         or len(snapshots) != len(GAP_FREE_VENUES)
     ):
@@ -1712,7 +1837,10 @@ def verify_current_rules_selection(manifest: Mapping[str, Any]) -> None:
         or not isinstance(audit.get("verified_utc"), str)
     ):
         raise ValueError("current-rule source hash audit is incomplete")
-    expected = _current_rules_derivation(parent, loaded)
+    # Pre-fix selections must still match their original minimum-quantity derivation exactly.
+    expected = _current_rules_derivation(
+        parent, loaded, legacy_bingx="bingx_limit_notional_v1" not in collection
+    )
     if expected["status"] != "READY" or any(
         json.dumps(manifest.get(key), sort_keys=True, allow_nan=False)
         != json.dumps(value, sort_keys=True, allow_nan=False)
@@ -2230,6 +2358,11 @@ def main() -> int:
     prepare.add_argument("--output", type=Path, required=True)
     prepare.add_argument("--snapshots", type=Path, action="append", default=[])
     prepare.add_argument("--inventory-only", action="store_true")
+    prepare.add_argument(
+        "--xt-paper-rules-v1",
+        action="store_true",
+        help="Use native XT sizing for new research and assume LIMIT/GTC only for two empty lists",
+    )
     collect = sub.add_parser("collect")
     collect.add_argument("--output", type=Path, required=True)
     collect.add_argument("--venues", nargs="+", choices=VENUES, default=VENUES)
@@ -2253,6 +2386,7 @@ def main() -> int:
         args.output,
         args.snapshots,
         audit=not args.inventory_only,
+        xt_paper_rules_v1=args.xt_paper_rules_v1,
         progress=progress,
     )
     print(

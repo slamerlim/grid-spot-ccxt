@@ -37,10 +37,8 @@ bool lower_position_tp(const Pair& p, std::int64_t now) const {
     throw Error("invalid position TP mode");
 }
 void cap_position_sell(Pair& p, const Source& source) {
-    const auto cap = source.rules.round(source.money_scale.decode(p.metrics.spent) /
-                                        p.exact_quantity() * position_tp_factor, true);
-    if (cap < p.sell && p.quantity >= source.rules.minimum_lots &&
-        source.money_scale.encode(cap * source.rules.amount_tick) * p.quantity >= source.minimum_cost_units)
+    const auto cap = source.rules.round(p.sale_cost(source) * position_tp_factor, true);
+    if (cap < p.sell && source.sell_fits(cap, source.sell_lots(p.quantity)))
         p.sell = cap;
 }
 void review_position_age(Pair& p, const Source& source, const Integer& mark,

@@ -1,0 +1,20 @@
+{
+  "schema": "grid-instrument-policy-v1",
+  "venue_aliases": {"gateio": "gate", "huobi": "htx", "huobipro": "htx"},
+  "multiplier_endings": ["L", "S", "LONG", "SHORT", "XLONG", "XSHORT"],
+  "direction_suffixes": ["BULL", "BEAR", "UP", "DOWN"],
+  "reviewed_plain": {
+    "bingx": ["BULL", "JUP", "SYRUP"],
+    "gate": ["JUP", "SYRUP", "UP"],
+    "htx": ["JUP", "SYRUP", "UP"],
+    "kucoin": ["JUP", "SYRUP", "UP"],
+    "okx": ["JUP", "SYRUP"],
+    "xt": ["JUP", "UP"]
+  },
+  "leveraged_funds": {
+    "bingx": ["KORUB", "SOXLB"],
+    "gate": ["INTWG", "KORUG", "MUUG", "MVLLG", "SNXXG", "SOXLG", "SOXSG", "TQQQG", "TQQQX"],
+    "htx": ["KORU", "SNXX", "SOXL", "SOXS", "TQQQ"],
+    "okx": ["XINTW", "XKORU", "XMSTU", "XMUU", "XMVLL", "XNVDL", "XRAM", "XSKDD", "XSKUU", "XSNXX", "XSOXL", "XSOXS", "XSPCH", "XSQQQ", "XTMF", "XTQQQ", "XTSLL", "XUVXY"]
+  }
+}

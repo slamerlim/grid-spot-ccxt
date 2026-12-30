@@ -1,0 +1,33 @@
+{
+  "configuration": {
+    "exchange_tp_pct": "5.0",
+    "global_tp_pct": "2.0",
+    "grid_depth_pct": "60",
+    "id": "paper-P12-top200",
+    "independent_minute_tp_cycles_v1": true,
+    "portfolio_selection_v1": {
+      "one_per_venue": true,
+      "score": "protected",
+      "top_k": 200,
+      "weight": "fixed"
+    },
+    "prepost_full_grid_v1": true,
+    "record_portfolio_phases_v1": true,
+    "step_pct": "5.0",
+    "tp_freshness_v1": "portfolio",
+    "tp_pct": "8.0"
+  },
+  "strategy_plan_options": {
+    "execution_model": "limit_orders_v1",
+    "grid_buy_policy_v2": "skip",
+    "matrix_kind": "aggregate_tp_v1",
+    "observed_bars_v1": true,
+    "release_closed_pairs_on_global_tp_v1": true,
+    "release_closed_pairs_on_venue_tp_v1": true,
+    "reprice_sell_on_new_minute_v1": true,
+    "reprice_sell_on_scope_tp_v1": true,
+    "selection_review_minutes": 60
+  },
+  "live_enabled": false,
+  "note": "Invented-account scale test derived from full-P12 with top_k changed from 40 to 200. No saved research result or account authority."
+}

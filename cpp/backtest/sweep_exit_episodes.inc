@@ -57,7 +57,7 @@ void restore_exit_episodes(const J& cycles) {
     for (const auto& row : state.at("owners")) {
         require(row.size() == 3, "invalid TP owner");
         const auto i = row[0].get<std::size_t>();
-        require(i < pairs.size() && pairs[i].quantity.sign() > 0, "TP owner lacks inventory");
+        require(i < pairs.size() && pairs[i].position(), "TP owner lacks inventory");
         const std::array<std::size_t,2> tags {row[1].get<std::size_t>(), row[2].get<std::size_t>()};
         require((tags[0] || tags[1]) && exit_owners.emplace(i, tags).second, "duplicate or empty TP owner");
         for (std::size_t k = 0; k < tags.size(); ++k) if (tags[k]) {
@@ -92,7 +92,7 @@ void restore_exit_episodes(const J& cycles) {
                     "checkpoint retained order owner mismatch");
     }
     for (std::size_t i = 0; i < pairs.size(); ++i)
-        require(exit_owners.contains(i) == (pairs[i].quantity.sign() > 0 &&
+        require(exit_owners.contains(i) == (pairs[i].position() &&
                 pair_exit_blocks_buy(pairs[i], pairs[i].source->venue_index)), "missing original TP position");
 }
 J exit_episode_report(const std::vector<std::string>& names) const {

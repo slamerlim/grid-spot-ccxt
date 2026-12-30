@@ -4,19 +4,30 @@ from decimal import Decimal as D
 
 import pytest
 
+from grid.domain.model import Scope
 from grid.domain.numbers import DomainError
-from grid.operations.synthetic import fixture
 from grid.persistence import codec
-from grid.portfolio.model import Cycle, CyclePhase, ExitApproval, ExitSlot, Nav
+from grid.portfolio.model import (
+    Cycle,
+    CyclePhase,
+    ExitApproval,
+    ExitRule,
+    ExitSlot,
+    Nav,
+    PortfolioPolicy,
+)
 
 
 def legacy_cycle(*, triggered: bool) -> Cycle:
-    case = fixture(1, 1)
+    # Pin the a7d2017 inputs so changes to the shared synthetic market cannot alter these hashes.
+    scope = Scope("synthetic-0", "mock-account", "BASE0/QUOTE", "allocation-0", "grid", "fixture")
+    rule = ExitRule(scope, "bid", D(1), D("0.5"), D(0), 1000, 3)
+    policy = PortfolioPolicy("QUOTE", (), (rule,), (), (), D(0), 1000, 10, 10000, "no_transfers")
     cycle = Cycle(
         "legacy",
         1,
         CyclePhase.ACTIVE,
-        case.portfolio,
+        policy,
         Nav(10000, 1, "legacy-nav", D(1000), (), (), ()),
         D(0),
         None,
@@ -37,7 +48,7 @@ def legacy_cycle(*, triggered: bool) -> Cycle:
             trigger_baseline=D(1000),
             started_exit_ms=10001,
             last_evaluation_ms=10001,
-            slots=(ExitSlot(case.scopes[0], D(100), 0, None, None, "cancel and reconcile"),),
+            slots=(ExitSlot(scope, D(100), 0, None, None, "cancel and reconcile"),),
         )
     return cycle
 

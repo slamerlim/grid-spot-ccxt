@@ -13,6 +13,7 @@ import msgpack  # type: ignore[import-untyped]
 ENGINE_MAGIC = b"GRIDMP1\n"
 FRAME_HEADER = struct.Struct("<Q32s")
 MAX_FRAME_BYTES = 16 * 1024**2
+MAX_CONFIGURATION_BYTES = 64 * 1024**2
 
 
 def engine_results(
@@ -47,7 +48,7 @@ def engine_results(
             if len(header) != FRAME_HEADER.size:
                 raise ValueError("truncated engine binary result frame")
             length, checksum = FRAME_HEADER.unpack(header)
-            if not 0 < length <= MAX_FRAME_BYTES:
+            if not 0 < length <= MAX_CONFIGURATION_BYTES:
                 raise ValueError("oversized engine binary result frame")
             payload = handle.read(length)
             if len(payload) != length or hashlib.sha256(payload).digest() != checksum:

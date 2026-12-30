@@ -1,0 +1,1630 @@
+{
+  "schema": "grid-spot-rule-notices-v1",
+  "survey_date_utc": "2026-12-18",
+  "source_format": "Reviewed facts from public announcement tables. Decimal places are converted to exact tick units. Quote currency USDT. Hashes bind the normalized facts, not the original HTML.",
+  "coverage": {
+    "gate": {
+      "url": "https://www.gate.com/announcements/article/45668",
+      "gap": "Direct HTTP 403. Public announcement tables available via indexed pages only."
+    },
+    "kucoin": {
+      "url": "https://www.kucoin.com/site-map_announcement_en_1.xml",
+      "gap": "Partial index. Direct collection refused for some pages (HTTP 403). No confirmed pre-split minimum for SHM. Time ranges use the end of the window."
+    },
+    "okx": {
+      "url": "https://www.okx.com/help-center001.xml",
+      "gap": "Partial index. Some direct requests returned HTTP 403. Changes with published time ranges are applied at the end of each window. Contradictory dates excluded."
+    },
+    "bingx": {
+      "url": "https://bingx.com/en/support/articles/4407745883801-bingx-trading-limits-and-rules-spot-",
+      "gap": "The published trading rules are not a dated per-pair history."
+    },
+    "xt": {
+      "url": "https://xtsupport.zendesk.com/hc/sitemap.xml",
+      "gap": "Indexed tick adjustments concern perpetual contracts. No admissible dated spot row found."
+    },
+    "htx": {
+      "url": "https://www.htx.com/en-us/support/",
+      "gap": "No verified effective per-pair spot change from the accessible notices."
+    },
+    "bitfinex": {
+      "url": "https://www.bitfinex.com/sitemap.xml",
+      "gap": "No matching dated spot adjustment for the study in the public index."
+    }
+  },
+  "notices": [
+    {
+      "url": "https://www.gate.com/announcements/article/101797",
+      "effective_utc": "2026-09-18T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["AKE", "0.0000001", "0.000001"],
+        ["UNI5L", "0.000001", "0.00001"],
+        ["SPCX3L", "0.00001", "0.0001"],
+        ["PONS", "0.00001", "0.0001"],
+        ["ZHIPU3S", "0.00001", "0.0001"],
+        ["BCH3L", "0.00001", "0.0001"],
+        ["UNI3L", "0.000001", "0.00001"],
+        ["ZEC5L", "0.00001", "0.0001"],
+        ["MORPHO", "0.0001", "0.001"],
+        ["NEAR5L", "0.00001", "0.0001"],
+        ["R2", "0.0000001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/102499",
+      "effective_utc": "2026-10-30T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["PORT", "0.01", "1"],
+        ["EPIC", "0.01", "1"],
+        ["PRIME", "0.001", "0.1"],
+        ["TED", "0.01", "1"],
+        ["BST", "0.01", "1"],
+        ["NUX", "0.1", "1"],
+        ["GOG", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/41683",
+      "effective_utc": "2024-12-16T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["XGN", "0.00001", "0.0000001"],
+        ["ENA3L", "0.00001", "0.001"],
+        ["SLF", "0.000001", "0.0001"],
+        ["BD20", "0.000001", "0.00000001"],
+        ["LTC5S", "0.00001", "0.0000001"],
+        ["AXS5L", "0.000001", "0.0001"],
+        ["DOT5S", "0.0000001", "0.0001"],
+        ["ETH5L", "0.00001", "0.001"],
+        ["OL", "0.000001", "0.0001"],
+        ["SOL3L", "0.0001", "0.01"],
+        ["XRP5L", "0.00000001", "0.001"],
+        ["SHIB5S", "0.00000001", "0.00001"],
+        ["GALA5S", "0.000001", "0.001"],
+        ["XTZ3L", "0.0000001", "0.0001"],
+        ["UNI5L", "0.000001", "0.001"],
+        ["HYPE", "0.0000001", "0.00001"],
+        ["BARSIK", "0.0001", "0.000001"],
+        ["HLG", "0.00001", "0.0000001"],
+        ["EOS5L", "0.00000001", "0.001"],
+        ["XRP5S", "0.000001", "0.0001"],
+        ["EOS5S", "0.0000001", "0.001"],
+        ["V", "0.000001", "0.00000001"],
+        ["CST", "0.000001", "0.00000001"],
+        ["DOGE5L", "0.000001", "0.01"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/43472",
+      "effective_utc": "2025-02-22T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ALEO", "0.001", "0.0001"],
+        ["AVAIL", "0.0001", "0.00001"],
+        ["AXS5L", "0.000001", "0.0001"],
+        ["BCH5L", "0.000001", "0.0001"],
+        ["BSX", "0.0001", "0.00001"],
+        ["CFG", "0.0001", "0.00001"],
+        ["CHAPZ", "0.000001", "0.0000001"],
+        ["ELIZASOL", "0.00001", "0.000001"],
+        ["EOS5L", "0.00001", "0.000001"],
+        ["GALA5L", "0.000001", "0.0001"],
+        ["GIKO", "0.001", "0.0001"],
+        ["GRIFFAIN", "0.0001", "0.00001"],
+        ["LINK5L", "0.0000001", "0.0001"],
+        ["LVN", "0.00001", "0.000001"],
+        ["MEMEFI", "0.000001", "0.0000001"],
+        ["MV", "0.00001", "0.000001"],
+        ["QKA", "0.00001", "0.0001"],
+        ["RUNE3L", "0.0000001", "0.0001"],
+        ["SHIRO", "0.0000000001", "0.00000000001"],
+        ["SMART", "0.000001", "0.0000001"],
+        ["SMH", "0.0001", "0.00001"],
+        ["SOCIAL", "0.000001", "0.0000001"],
+        ["STRUMP", "0.000001", "0.0000001"],
+        ["TAOCAT", "0.00001", "0.000001"],
+        ["VIA", "0.0001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/44498",
+      "effective_utc": "2025-04-18T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ADF", "0.000001", "0.00000001"],
+        ["AIDOGE", "0.0000000000001", "0.000000000001"],
+        ["AIVA", "0.000001", "0.0000001"],
+        ["BLUR", "0.0001", "0.00001"],
+        ["CAKE", "0.001", "0.0001"],
+        ["CS", "0.0000000001", "0.000000000001"],
+        ["DIN", "0.0001", "0.00001"],
+        ["EMBER", "0.00001", "0.0000001"],
+        ["ETH5S", "0.000001", "0.00001"],
+        ["FIDA", "0.0001", "0.00001"],
+        ["FRM", "0.00001", "0.0000001"],
+        ["GEEK", "0.00000001", "0.0000000001"],
+        ["GLS", "0.00001", "0.0000001"],
+        ["HANA", "0.0000001", "0.000000001"],
+        ["HIFI", "0.0001", "0.00001"],
+        ["IO", "0.001", "0.0001"],
+        ["ISME", "0.000001", "0.00000001"],
+        ["KONET", "0.000001", "0.00001"],
+        ["NOOB", "0.00001", "0.0000001"],
+        ["ORDI3L", "0.00001", "0.0000001"],
+        ["ROOT", "0.00001", "0.000001"],
+        ["SATS3S", "0.00001", "0.001"],
+        ["SOL3L", "0.01", "0.001"],
+        ["SOL5L", "0.00001", "0.0001"],
+        ["SSG", "0.0000001", "0.00000001"],
+        ["SYNTH", "0.000001", "0.0000001"],
+        ["ZIL", "0.00001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/44622",
+      "effective_utc": "2025-04-25T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["BABY3S", "0.00001", "0.001"],
+        ["AERGO3L", "0.00001", "0.001"],
+        ["PEOPLE3L", "0.000001", "0.0001"],
+        ["XRP", "0.00001", "0.001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/44756",
+      "effective_utc": "2025-05-01T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["FARTCOIN3S", "0.00001", "0.0001"],
+        ["FARTCOIN3L", "0.00001", "0.0001"],
+        ["EOS3L", "0.000001", "0.0001"],
+        ["ASTR3L", "0.000001", "0.0001"],
+        ["ATOM3S", "0.00001", "0.001"],
+        ["TURBO3L", "0.00001", "0.001"],
+        ["EOS5L", "0.000001", "0.0001"],
+        ["EPT3S", "0.00001", "0.001"],
+        ["PNUT3L", "0.00001", "0.001"],
+        ["ORDI3L", "0.00001", "0.001"],
+        ["GAMEVIRTUAL", "0.000001", "0.00001"],
+        ["KISHU", "0.00000000000001", "0.000000000001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/44983",
+      "effective_utc": "2025-05-16T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ADA5S", "0.00001", "0.0001"],
+        ["BCH3L", "0.000001", "0.00001"],
+        ["FLR", "0.000001", "0.00001"],
+        ["FTT3L", "0.00001", "0.001"],
+        ["INIT3L", "0.00001", "0.001"],
+        ["KAITO3L", "0.00001", "0.0001"],
+        ["KERNEL3S", "0.00001", "0.001"],
+        ["LAYER3S", "0.00001", "0.001"],
+        ["LTC5L", "0.00001", "0.001"],
+        ["MOODENG3L", "0.00001", "0.001"],
+        ["MUBARAK3L", "0.00001", "0.001"],
+        ["OM3S", "0.00001", "0.001"],
+        ["PEPE5L", "0.00001", "0.001"],
+        ["POPCAT3L", "0.00001", "0.001"],
+        ["ROSE3L", "0.000001", "0.001"],
+        ["VIRTUAL3L", "0.00001", "0.001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/45552/gate-will-adjust-tick-size-for-multiple-spot-trading-pairs-12-june-08-00-utc",
+      "effective_utc": "2025-06-13T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["AR3L", "0.00001", "0.001"],
+        ["BCH3S", "0.00001", "0.001"],
+        ["BDXN3S", "0.00001", "0.001"],
+        ["DPY", "0.0000001", "0.000001"],
+        ["ETH3S", "0.00001", "0.001"],
+        ["PEPE3S", "0.00001", "0.001"],
+        ["PIPPIN3S", "0.00001", "0.001"],
+        ["RVN3L", "0.00001", "0.001"],
+        ["THETA3L", "0.00001", "0.001"],
+        ["TOSHI3S", "0.00001", "0.001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/45668",
+      "effective_utc": "2025-06-20T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ANIME3S", "0.00001", "0.001"],
+        ["PARTI", "0.00001", "0.0001"],
+        ["RICE", "0.00001", "0.0001"],
+        ["SKATE3S", "0.00001", "0.001"],
+        ["SNTR", "0.0000001", "0.00001"],
+        ["UMA3S", "0.00001", "0.001"],
+        ["VINE3S", "0.00001", "0.001"],
+        ["ZBCN", "0.0000001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/46490/gate-will-adjust-tick-size-for-multiple-spot-trading-pairs-8-august-08-00-utc",
+      "effective_utc": "2025-08-08T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ADA3S", "0.00001", "0.001"],
+        ["AVAX3S", "0.00001", "0.001"],
+        ["HYPE3L", "0.00001", "0.0001"],
+        ["LAUNCHCOIN3S", "0.00001", "0.001"],
+        ["LINK3L", "0.00001", "0.001"],
+        ["NYAN", "0.0000001", "0.000001"],
+        ["PNUT3S", "0.00001", "0.001"],
+        ["REX", "0.000001", "0.00001"],
+        ["WCT3S", "0.000001", "0.00001"],
+        ["WIF5S", "0.00001", "0.001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/47987",
+      "effective_utc": "2025-11-05T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["KINT", "0.01", "1"],
+        ["BFTOKEN", "0.01", "1"],
+        ["ROOT", "0.1", "1"],
+        ["UXLINK", "0.01", "1"],
+        ["EDEN", "0.1", "1"],
+        ["INTR", "0.01", "1"],
+        ["ZTX", "0.1", "1"],
+        ["CXT", "0.01", "1"],
+        ["ZORO", "0.01", "1"],
+        ["SAROS", "0.1", "1"],
+        ["YULI", "0.01", "1"],
+        ["XEM", "0.01", "1"],
+        ["DYM", "0.01", "1"],
+        ["KSM", "0.001", "0.01"],
+        ["TREE", "0.1", "1"],
+        ["XNL", "0.1", "1"],
+        ["HONEY", "0.01", "1"],
+        ["XTAG", "0.1", "1"],
+        ["MINA", "0.01", "1"],
+        ["MORE", "0.01", "1"],
+        ["BOME", "0.1", "1"],
+        ["MBS", "0.01", "1"],
+        ["FOMO", "0.1", "1"],
+        ["LF", "0.1", "1"],
+        ["BUBB", "0.1", "1"],
+        ["0G", "0.01", "0.1"],
+        ["APP", "0.1", "1"],
+        ["FLK", "0.1", "1"],
+        ["PIRATE", "0.01", "1"],
+        ["ES", "0.1", "1"],
+        ["LIQUIDIUM", "0.01", "1"],
+        ["JOE", "0.01", "1"],
+        ["POWR", "0.01", "1"],
+        ["FLUX", "0.01", "1"],
+        ["VIA", "0.01", "1"],
+        ["DFDVX", "0.001", "0.01"],
+        ["OM", "0.01", "1"],
+        ["GLQ", "0.1", "1"],
+        ["C", "0.1", "1"],
+        ["BONE", "0.01", "1"],
+        ["BIFIF", "0.1", "1"],
+        ["GAI", "0.1", "1"],
+        ["GALA", "0.01", "1"],
+        ["CHAPZ", "0.1", "1"],
+        ["XELS", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/48301",
+      "effective_utc": "2025-11-21T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["ALU", "0.01", "1"],
+        ["BELLS", "0.01", "1"],
+        ["BICITY", "0.01", "1"],
+        ["BOOP", "0.01", "1"],
+        ["BOT", "0.1", "1"],
+        ["BOTIFY", "0.1", "1"],
+        ["BSCPAD", "0.01", "1"],
+        ["CLEAR", "0.01", "1"],
+        ["DEEPLINK", "0.1", "1"],
+        ["DIO", "0.01", "1"],
+        ["DMAIL", "0.01", "1"],
+        ["DUCK", "0.01", "1"],
+        ["FRED", "0.01", "1"],
+        ["FWOG", "0.01", "1"],
+        ["HQ", "0.01", "1"],
+        ["KFT", "0.1", "1"],
+        ["LKI", "0.1", "1"],
+        ["MAD", "0.1", "1"],
+        ["MIGGLES", "0.01", "1"],
+        ["MNRY", "0.01", "1"],
+        ["MYRO", "0.01", "1"],
+        ["PACK", "0.01", "1"],
+        ["PERP", "0.01", "1"],
+        ["PHIL", "0.01", "1"],
+        ["PIXEL", "0.01", "1"],
+        ["PIXFI", "0.1", "1"],
+        ["PLANCK", "0.1", "1"],
+        ["PNDO", "0.01", "1"],
+        ["PNUT", "0.1", "1"],
+        ["POLC", "0.1", "1"],
+        ["SINGLE", "0.1", "1"],
+        ["SLN", "0.01", "1"],
+        ["SOIL", "0.01", "1"],
+        ["SPICE", "0.1", "1"],
+        ["SXP", "0.01", "1"],
+        ["TRUF", "0.01", "1"],
+        ["UNO", "0.01", "1"],
+        ["VDA", "0.01", "1"],
+        ["WELL", "0.1", "1"],
+        ["WIZZ", "0.01", "1"],
+        ["XSEED", "0.1", "1"],
+        ["ZYRA", "0.1", "1"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/48780",
+      "effective_utc": "2025-12-19T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["ACA", "0.01", "1"],
+        ["AEG", "0.01", "1"],
+        ["AM", "0.01", "1"],
+        ["ANML", "0.1", "1"],
+        ["AT", "0.01", "1"],
+        ["ATH", "0.01", "1"],
+        ["BILLY", "0.01", "1"],
+        ["BRAWL", "0.1", "1"],
+        ["CHEQ", "0.01", "1"],
+        ["DORA", "0.01", "1"],
+        ["FAST", "0.01", "1"],
+        ["GEAR", "0.1", "1"],
+        ["GODL", "0.01", "1"],
+        ["GUI", "0.1", "1"],
+        ["HIVE", "0.01", "1"],
+        ["HTR", "0.01", "1"],
+        ["ISP", "0.1", "1"],
+        ["KAR", "0.01", "1"],
+        ["KYO", "0.1", "1"],
+        ["LADYS", "0.1", "1"],
+        ["LM", "0.1", "1"],
+        ["LOVE", "0.01", "1"],
+        ["MEME", "0.1", "1"],
+        ["MYRIA", "0.1", "1"],
+        ["NAWS", "0.01", "1"],
+        ["NCT", "0.1", "1"],
+        ["NEWT", "0.01", "1"],
+        ["NGL", "0.01", "1"],
+        ["OPUL", "0.01", "1"],
+        ["ORBS", "0.01", "1"],
+        ["PELL", "0.01", "1"],
+        ["PIN", "0.01", "1"],
+        ["PLIAN", "0.1", "1"],
+        ["POL", "0.01", "1"],
+        ["POLS", "0.01", "1"],
+        ["POOLX", "0.001", "1"],
+        ["RDNT", "0.01", "1"],
+        ["SFI", "0.01", "1"],
+        ["SIDUS", "0.1", "1"],
+        ["SNEK", "0.1", "1"],
+        ["STAGE", "0.1", "1"],
+        ["SUNDOG", "0.01", "1"],
+        ["SWAN", "0.01", "1"],
+        ["THQ", "0.1", "1"],
+        ["TICO", "0.01", "1"],
+        ["TRU", "0.01", "1"],
+        ["WAXL", "0.01", "1"],
+        ["XETA", "0.1", "1"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/49429",
+      "effective_utc": "2026-01-23T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["BGSC", "0.1", "1"],
+        ["TOKO", "0.01", "1"],
+        ["FLT", "0.01", "1"],
+        ["SPEC", "0.01", "1"],
+        ["ZND", "0.01", "1"],
+        ["RCADE", "0.1", "1"],
+        ["VICE", "0.1", "1"],
+        ["INVITE", "0.01", "1"],
+        ["TANSSI", "0.01", "1"],
+        ["LMTS", "0.1", "1"],
+        ["MINT", "0.01", "1"],
+        ["ALLO", "0.1", "1"],
+        ["CARV", "0.01", "1"],
+        ["DMTR", "0.1", "1"],
+        ["DARK", "0.01", "1"],
+        ["AKI", "0.01", "1"],
+        ["ELIX", "0.01", "1"],
+        ["DADDY", "0.01", "1"],
+        ["LOOKS", "0.01", "1"],
+        ["MAGMA", "0.1", "1"],
+        ["RFC", "0.01", "1"],
+        ["PUSH", "0.01", "1"],
+        ["BUZZ", "0.01", "1"],
+        ["WHYPAD", "0.1", "1"],
+        ["TMAI", "0.1", "1"],
+        ["BRETT", "0.01", "1"],
+        ["SUBHUB", "0.1", "1"],
+        ["MYTH", "0.01", "1"],
+        ["ALICE", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/49711",
+      "effective_utc": "2026-02-06T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["1CAT", "0.1", "1"],
+        ["ALPH", "0.01", "1"],
+        ["ANAVI", "0.01", "1"],
+        ["BATCH", "0.01", "1"],
+        ["BERT", "0.01", "1"],
+        ["BOBO", "0.1", "1"],
+        ["BRIC", "0.01", "1"],
+        ["CELO", "0.01", "1"],
+        ["CHIRP", "0.01", "1"],
+        ["CORE", "0.01", "1"],
+        ["DEVVE", "0.01", "1"],
+        ["DF", "0.01", "1"],
+        ["DOMI", "0.01", "1"],
+        ["ELSA", "0.1", "1"],
+        ["EPT", "0.01", "1"],
+        ["ESE", "0.01", "1"],
+        ["GAMEVIRTUAL", "0.01", "1"],
+        ["GARI", "0.01", "1"],
+        ["GHX", "0.01", "1"],
+        ["GNC", "0.1", "1"],
+        ["HEU", "0.01", "1"],
+        ["HXD", "0.01", "1"],
+        ["IRON", "0.01", "1"],
+        ["L3", "0.01", "1"],
+        ["LAND", "0.1", "1"],
+        ["LAYER", "0.01", "1"],
+        ["MAT", "0.01", "1"],
+        ["MCTP", "0.1", "1"],
+        ["MRSOON", "0.1", "1"],
+        ["NACHO", "0.1", "1"],
+        ["NAVX", "0.01", "1"],
+        ["NKN", "0.01", "1"],
+        ["O4DX", "0.01", "1"],
+        ["PAI", "0.01", "1"],
+        ["PIGGY", "0.1", "1"],
+        ["PROPC", "0.01", "1"],
+        ["QUICK", "0.01", "1"],
+        ["REEF", "0.1", "1"],
+        ["RSC", "0.01", "1"],
+        ["RSS3", "0.01", "1"],
+        ["SAND", "0.01", "1"],
+        ["SHI", "0.1", "1"],
+        ["SOLV", "0.01", "1"],
+        ["THN", "0.01", "1"],
+        ["TT", "0.1", "1"],
+        ["U2U", "0.01", "1"],
+        ["ULTI", "0.1", "1"],
+        ["WAL", "0.01", "1"],
+        ["XEC", "0.1", "1"],
+        ["XPL", "0.1", "1"],
+        ["XYRO", "0.01", "1"],
+        ["ZEREBRO", "0.01", "1"],
+        ["ZEUS", "0.01", "1"],
+        ["ZKP", "0.1", "1"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/50999",
+      "effective_utc": "2026-05-01T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["PRL", "0.00001", "0.0001"]
+      ]
+    },
+    {
+      "url": "https://www.gate.com/announcements/article/51522",
+      "effective_utc": "2026-06-05T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["WLD3L", "0.00001", "0.001"],
+        ["H3L", "0.000001", "0.0001"],
+        ["LAB3L", "0.00001", "0.0001"],
+        ["VVV3L", "0.00001", "0.0001"],
+        ["MU3L", "0.00001", "0.001"],
+        ["ACP", "0.00000001", "0.000001"],
+        ["HYPE3L", "0.00001", "0.0001"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-0708 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-0708?lang=en_US&",
+      "effective_utc": "2025-07-11T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["EGO", "0.00001", "0.000001", "0.0001", "1"],
+        ["BNC", "0.0001", "0.00001", "0.0001", "0.1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-0805",
+      "effective_utc": "2025-08-11T09:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["TRX", "0.0001", "0.0001", "0.01", "0.01", "1"],
+        ["XMR", "0.01", "0.01", "0.0001", "0.001", "0.001"],
+        ["SOL", "0.001", "0.01", "0.0001", "0.001", "0.001"],
+        ["LTC", "0.001", "0.01", "0.01", "0.001", "0.001"],
+        ["TOMI", "0.00001", "0.0000001", "0.1", "1", "1000"],
+        ["XOXO", "0.000001", "0.0000001", "1", "1", "100"]
+      ],
+      "application_window_utc": ["2025-08-11T08:00:00Z", "2025-08-11T09:00:00Z"]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-0819",
+      "effective_utc": "2025-08-22T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["ULTI", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["KIMA", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["INFOFI", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["TST", "0.00001", "0.0000001", "0.1", "1", "1000"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-1014",
+      "effective_utc": "2025-10-14T09:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["GOAT", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["H", "0.00001", "0.000001", "0.1", "1", "10"],
+        ["J", "0.0001", "0.00001", "0.01", "0.01", "1"],
+        ["LOOKS", "0.0001", "0.00001", "0.0001", "0.01", "10"],
+        ["MAJOR", "0.0001", "0.00001", "0.01", "0.01", "1"],
+        ["MAVIA", "0.0001", "0.00001", "0.0001", "0.01", "1"],
+        ["MAV", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["MERL", "0.0001", "0.00001", "0.01", "0.01", "1"],
+        ["ORDI", "0.01", "0.001", "0.01", "0.01", "0.1"],
+        ["PUFFER", "0.0001", "0.00001", "0.01", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-1104",
+      "effective_utc": "2024-11-09T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["UNIO", "0.00001", "0.000001", "0.1", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251023",
+      "effective_utc": "2025-10-23T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["RIO", "0.001", "0.0001", "0.01", "0.01", "1"],
+        ["GRIFFAIN", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["TSTBSC", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["ZERO", "0.0000001", "0.00000001", "1", "1", "10000"],
+        ["SATS", "0.0000000001", "0.00000000001", "0.0001", "1", "10000000"],
+        ["WEN", "0.0000001", "0.00000001", "0.0001", "1", "10000"],
+        ["MAK", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["HARD", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["XRD", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["MOBILE", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["KIP", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["RCADE", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["XPRT", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["PORTAL", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["DREAMS", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["BUN", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["ZEUSCC8", "0.00000000001", "0.000000000001", "1", "1", "100000000"],
+        ["E4C", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["KARRAT", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["UNITE", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["GMT", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["PFVS", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["DMAIL", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["OFN", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["SYS", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["DYP", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["PLU", "0.001", "0.0001", "0.0001", "0.01", "1"],
+        ["HIGH", "0.001", "0.0001", "0.0001", "0.01", "1"],
+        ["USUAL", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["MNRY", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["ZPAY", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["NRN", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["DODO", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["BOMB", "0.000001", "0.0000001", "1", "1", "1000"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251024",
+      "effective_utc": "2025-10-24T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["EPIK", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["LRC", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["NKN", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["NEIRO", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["FLOKI", "0.0000001", "0.00000001", "1", "1", "10000"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251105",
+      "effective_utc": "2025-11-05T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["BCUT", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["ISLAND", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["MIND", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["TLM", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["NVG8", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["PAAL", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["TAP", "0.001", "0.0001", "0.01", "0.01", "1"],
+        ["BMT", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["SIDUS", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["GLMR", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["FORT", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["GST", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["KONG", "0.00001", "0.000001", "0.1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251111",
+      "effective_utc": "2025-11-11T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["SEED", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["G3", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["OMNIA", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["ELDE", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["MYRIA", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["SKEY", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["HMSTR", "0.000001", "0.0000001", "1", "1", "1000"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251118",
+      "effective_utc": "2025-11-18T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["SNX", "0.001", "0.0001", "0.01", "0.01", "1"],
+        ["BOME", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["MOODENG", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["CFX", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["KAIA", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["ETHFI", "0.001", "0.0001", "0.01", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251204",
+      "effective_utc": "2025-12-04T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["GTAI", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["THINK", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["XNL", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["ROOT", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["PLAI", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["FRAG", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["FEAR", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["PEN", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["FASTER", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["DIGI", "0.0000001", "0.00000001", "1", "1", "10000"],
+        ["ENJ", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["LOGX", "0.00001", "0.000001", "0.1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251205",
+      "effective_utc": "2025-12-05T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["TEN", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["BB", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["YGG", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["PROMPT", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["HFT", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["TURBOS", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["PONKE", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["SUIP", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["LIKE", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["SHR", "0.000001", "0.0000001", "0.0001", "1", "1000"],
+        ["TGT", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["PEAQ", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["BOSON", "0.0001", "0.00001", "0.0001", "0.1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251224",
+      "effective_utc": "2025-12-24T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["STBL", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["XR", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["ALPINE", "0.001", "0.0001", "0.0001", "0.01", "1"],
+        ["DOGS", "0.0000001", "0.00000001", "1", "1", "1000"],
+        ["PTB", "0.00001", "0.000001", "0.1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20251225",
+      "effective_utc": "2025-12-25T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["ALEPH", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["XNL", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["AIXBT", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["ASP", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["WILD", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["CSPR", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["ZIL", "0.00001", "0.000001", "0.0001", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20260102",
+      "effective_utc": "2026-01-02T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["ACQ", "0.000001", "0.0000001", "0.0001", "1", "100"],
+        ["EDGEN", "0.00001", "0.000001", "0.1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-a-certain-spot-trading-pair-20260105",
+      "effective_utc": "2026-01-05T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["HLS", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["TTD", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["US", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["IR", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["BBT", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["SEEK", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["BIT", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["TEA", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["PING", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["TURTLE", "0.0001", "0.00001", "0.01", "0.1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20250221",
+      "effective_utc": "2025-02-25T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["MGT", "0.00001", "0.000001", "0.1", "1"],
+        ["PEPE", "0.00000001", "0.000000001", "1", "1"],
+        ["MANEKI", "0.00001", "0.000001", "0.1", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260202",
+      "effective_utc": "2026-02-02T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["ELON", "0.0000000001", "0.00000000001", "0.0001", "1", "10000000"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260211",
+      "effective_utc": "2026-02-11T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["ANOME", "0.00001", "0.0000001", "0.1", "0.1", "10"],
+        ["SIGHT", "0.00001", "0.0000001", "0.1", "1", "1000"],
+        ["SYNT", "0.00001", "0.0000001", "0.1", "1", "1000"],
+        ["KLINK", "0.00001", "0.0000001", "0.1", "1", "1000"],
+        ["BYTE", "0.00001", "0.0000001", "0.1", "1", "1000"],
+        ["NOTAI", "0.00000001", "0.000000001", "1", "1", "100000"],
+        ["MASA", "0.00001", "0.0000001", "0.1", "1", "1000"],
+        ["DIN", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["XCAD", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["FST", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["VLR", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["PINGPONG", "0.00001", "0.000001", "0.1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260304",
+      "effective_utc": "2026-03-04T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["WARD", "0.00001", "0.000001", "0.1", "0.1", "10"],
+        ["K", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["SKATE", "0.00001", "0.000001", "0.1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260403",
+      "effective_utc": "2026-04-03T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["CREDI", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["NAKA", "0.0001", "0.00001", "0.01", "0.1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260409",
+      "effective_utc": "2026-04-09T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["ZTC", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["XOXO", "0.0000001", "0.00000001", "1", "1", "10000"],
+        ["DCK", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["HAPPY", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["SAROS", "0.000001", "0.0000001", "1", "1", "1000"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260413",
+      "effective_utc": "2026-04-13T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["SXP", "0.0001", "0.000001", "0.0001", "1", "100"],
+        ["INSP", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["URANUS", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["W", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["OPUL", "0.00001", "0.000001", "0.0001", "1", "100"],
+        ["BAL", "0.001", "0.0001", "0.0001", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260416",
+      "effective_utc": "2026-04-16T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["DUCK", "0.000001", "0.00000001", "1", "1", "1000"],
+        ["UXLINK", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["DYM", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["MOVE", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["FIDA", "0.0001", "0.00001", "0.0001", "0.1", "10"],
+        ["SCA", "0.0001", "0.00001", "0.0001", "0.1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260421 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260421?lang=en_US&",
+      "effective_utc": "2026-04-21T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["NIBI", "0.00001", "0.000001", "0.0001", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260422",
+      "effective_utc": "2026-04-22T02:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["NATIX", "0.0000001", "0.00000001", "1", "1", "10000"],
+        ["GWEI", "0.000001", "0.000001", "1", "1", "1"],
+        ["DIN", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["SUT", "0.001", "0.0001", "0.01", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260430 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260430?lang=en_US&",
+      "effective_utc": "2026-04-30T14:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["DN", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["ELSA", "0.0001", "0.00001", "0.01", "0.1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260508",
+      "effective_utc": "2026-05-11T06:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["PLAI", "0.000001", "0.0000001", "1", "1", "100"],
+        ["VANRY", "0.00001", "0.000001", "0.0001", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260603",
+      "effective_utc": "2026-06-03T09:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["ALKIMI", "0.00001", "0.000001", "0.1", "1", "100"],
+        ["OBT", "0.000001", "0.0000001", "1", "1", "1000"],
+        ["LAB", "0.00001", "0.00001", "0.1", "0.1", "0.1"],
+        ["BNC", "0.00001", "0.000001", "0.1", "0.1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260605",
+      "effective_utc": "2026-06-05T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["WALLI", "0.000001", "0.0000001", "0.1", "1", "100"],
+        ["SHM", "0.0000001", "0.00000001", "1", "1", "1000"],
+        ["TEA", "0.0000001", "0.00000001", "1", "1", "1000"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260610 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260610?lang=en_US&",
+      "effective_utc": "2026-06-11T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["DMC", "0.000001", "0.0000001", "1", "1", "100"],
+        ["MAPO", "0.000001", "0.0000001", "1", "1", "100"],
+        ["VAI", "0.00001", "0.000001", "0.1", "1", "10"],
+        ["ATA", "0.00001", "0.0000001", "0.0001", "1", "100"],
+        ["J", "0.00001", "0.0000001", "0.01", "1", "100"],
+        ["HOOLI", "0.00001", "0.0000001", "0.1", "1", "100"],
+        ["SWTCH", "0.00001", "0.000001", "0.1", "1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260617",
+      "effective_utc": "2026-06-18T02:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["COLS", "0.00001", "0.0000001", "0.1", "1", "10"],
+        ["ORBS", "0.00001", "0.000001", "0.0001", "1", "10"],
+        ["BCUT", "0.000001", "0.0000001", "1", "1", "100"],
+        ["TEAFI", "0.00001", "0.0000001", "0.1", "1", "100"],
+        ["HPOS10I", "0.0001", "0.00001", "0.01", "0.1", "10"],
+        ["GAFI", "0.001", "0.0001", "0.0001", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260625",
+      "effective_utc": "2026-06-26T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["NIBI", "0.000001", "0.0000001", "1", "1", "100"],
+        ["ATWO", "0.00001", "0.000001", "0.1", "0.1", "100"],
+        ["PVT", "0.000001", "0.00000001", "1", "1", "100"],
+        ["CLOUD", "0.0001", "0.00001", "0.01", "0.1", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260707 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260707?lang=en_US&",
+      "effective_utc": "2026-07-08T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["RESOLV", "0.0001", "0.000001", "0.01", "0.01", "1"],
+        ["INSP", "0.000001", "0.0000001", "1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260804 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260804?lang=en_US&",
+      "effective_utc": "2026-08-05T06:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["VENOM", "0.0001", "0.000001", "0.01", "1", "10"],
+        ["QOPRO", "0.000001", "0.0000001", "1", "1", "100"],
+        ["OORT", "0.00001", "0.000001", "0.1", "1", "10"],
+        ["COMMON", "0.000001", "0.00000001", "1", "1", "1000"],
+        ["XMN", "0.00001", "0.0000001", "0.1", "1", "100"],
+        ["SUPRA", "0.000001", "0.0000001", "1", "1", "100"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260814",
+      "effective_utc": "2026-08-14T06:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["NES", "0.0001", "0.00001", "0.01", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260922 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20260922?lang=en_US&",
+      "effective_utc": "2026-09-22T06:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["DGAI", "0.00001", "0.00001", "0.1", "0.1", "1"],
+        ["TT", "0.000001", "0.00000001", "0.0001", "1", "1000"],
+        ["ESPORTS", "0.0001", "0.00001", "0.01", "0.1", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20261023",
+      "effective_utc": "2026-10-23T04:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["LAPTOP", "0.0001", "0.00001", "0.01", "0.01", "1"],
+        ["EPIC", "0.001", "0.0001", "0.01", "0.01", "0.1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs-20261027",
+      "effective_utc": "2026-10-27T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick", "min_amount"],
+      "rows": [
+        ["TRVL", "0.000001", "0.0000001", "1", "1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250224",
+      "effective_utc": "2025-03-04T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["XYRO", "0.00001", "0.000001", "0.1", "1"],
+        ["GOATS", "0.000001", "0.00000001", "1", "1"],
+        ["CREDI", "0.00001", "0.000001", "0.1", "1"],
+        ["PONCH", "0.0001", "0.00001", "0.01", "0.1"],
+        ["TENET", "0.00001", "0.000001", "0.0001", "1"],
+        ["AMB", "0.00001", "0.0000001", "0.0001", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250306",
+      "effective_utc": "2025-03-11T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["COQ", "0.000000001", "0.0000000001", "0.0001", "1"],
+        ["DEFI", "0.0001", "0.000001", "0.0001", "1"],
+        ["CIRUS", "0.00001", "0.000001", "0.0001", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250311",
+      "effective_utc": "2025-03-14T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["ESE", "0.00001", "0.000001", "0.01", "1"],
+        ["DOGS", "0.000001", "0.0000001", "1", "1"],
+        ["ERTHA", "0.000001", "0.0000001", "0.0001", "1"],
+        ["BABYSHARK", "0.0001", "0.000001", "0.01", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250320",
+      "effective_utc": "2025-03-25T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["XR", "0.0001", "0.00001", "0.01", "0.1"],
+        ["BEAT", "0.00001", "0.0000001", "0.0001", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250327",
+      "effective_utc": "2025-04-01T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["SPOT", "0.00001", "0.0000001", "0.1", "1"],
+        ["MV", "0.00001", "0.000001", "0.0001", "1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250410 ; rewritten summary of https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250410?lang=en_US&",
+      "effective_utc": "2025-04-15T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["WLTH", "0.00001", "0.000001", "0.1", "1"],
+        ["OPAI", "0.000001", "0.0000001", "1", "1"],
+        ["SUI", "0.001", "0.0001", "0.01", "0.1"]
+      ]
+    },
+    {
+      "url": "https://www.kucoin.com/announcement/en-kucoin-will-adjust-the-tick-size-for-certain-spot-trading-pairs20250508",
+      "effective_utc": "2025-05-13T09:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick", "previous_amount_tick", "amount_tick"],
+      "rows": [
+        ["MXM", "0.00001", "0.000001", "0.0001", "1"],
+        ["WSDM", "0.00001", "0.000001", "0.1", "1"],
+        ["DOP", "0.000001", "0.0000001", "1", "1"],
+        ["DCK", "0.00001", "0.000001", "0.0001", "1"],
+        ["VIDT", "0.00001", "0.0000001", "0.0001", "1"],
+        ["DFI", "0.0001", "0.000001", "0.0001", "1"],
+        ["FRM", "0.00001", "0.0000001", "0.0001", "1"],
+        ["XETA", "0.00001", "0.0000001", "0.0001", "1"],
+        ["GOAL", "0.0001", "0.000001", "0.0001", "1"],
+        ["XEN", "0.000000001", "0.00000000001", "0.0001", "1"],
+        ["TURT", "0.00001", "0.0000001", "0.0001", "1"],
+        ["MUBI", "0.0001", "0.000001", "0.0001", "1"],
+        ["ANALOS", "0.0000001", "0.000000001", "0.0001", "1"],
+        ["XAI", "0.001", "0.00001", "0.01", "0.1"],
+        ["AMU", "0.00001", "0.0000001", "0.0001", "1"],
+        ["PMG", "0.0001", "0.000001", "0.0001", "1"],
+        ["LENDS", "0.00001", "0.0000001", "0.0001", "1"],
+        ["TADA", "0.0001", "0.000001", "0.0001", "1"],
+        ["PATEX", "0.001", "0.00001", "0.01", "0.1"],
+        ["AEVO", "0.001", "0.0001", "0.01", "0.01"],
+        ["BLOCK", "0.0001", "0.000001", "0.01", "1"],
+        ["SQR", "0.0001", "0.000001", "0.01", "1"],
+        ["ARC", "0.0001", "0.000001", "0.01", "1"],
+        ["PRCL", "0.001", "0.00001", "0.01", "0.1"],
+        ["HIP", "0.00001", "0.0000001", "0.1", "1"],
+        ["HLG", "0.00001", "0.0000001", "0.1", "1"],
+        ["SMH", "0.001", "0.00001", "0.01", "0.1"],
+        ["LAY3R", "0.0001", "0.000001", "0.01", "1"],
+        ["BABYBNB", "0.00001", "0.0000001", "0.1", "1"],
+        ["RIFSOL", "0.0001", "0.000001", "0.01", "1"],
+        ["FRED", "0.0001", "0.000001", "0.01", "1"],
+        ["DOGEGOV", "0.0001", "0.00001", "0.01", "0.1"],
+        ["GLS", "0.00001", "0.0000001", "0.1", "1"],
+        ["MTOS", "0.000001", "0.00000001", "1", "1"]
+      ],
+      "application_window_utc": ["2025-05-13T08:00:00Z", "2025-05-13T09:00:00Z"]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-order-quantities-of-spots-and-futures",
+      "application_window_utc": ["2025-01-22T06:00:00Z", "2025-01-22T08:00:00Z"],
+      "effective_utc": "2025-01-22T08:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["PENGU", "1000", "100"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-20250821",
+      "application_window_utc": ["2025-08-28T06:00:00Z", "2025-08-28T10:00:00Z"],
+      "effective_utc": "2025-08-28T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["OKB", "0.1", "0.01"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-20250826",
+      "application_window_utc": ["2025-08-29T06:00:00Z", "2025-08-29T10:00:00Z"],
+      "effective_utc": "2025-08-29T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["AEVO", "1", "10"],
+        ["HMSTR", "100", "1000"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-20250924",
+      "application_window_utc": ["2025-09-29T06:00:00Z", "2025-09-29T10:00:00Z"],
+      "effective_utc": "2025-09-29T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["J", "1", "10"],
+        ["AIXBT", "1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-20251022",
+      "application_window_utc": ["2025-10-24T06:00:00Z", "2025-10-24T10:00:00Z"],
+      "effective_utc": "2025-10-24T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["ANIME", "10", "100"],
+        ["DAO", "1", "10"],
+        ["LOOKS", "10", "100"],
+        ["METIS", "0.01", "0.1"],
+        ["NOT", "100", "1000"],
+        ["TNSR", "1", "10"],
+        ["ZKJ", "1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-20251114",
+      "application_window_utc": ["2025-11-17T06:00:00Z", "2025-11-17T10:00:00Z"],
+      "effective_utc": "2025-11-17T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["ILV", "0.01", "0.1"],
+        ["MAJOR", "1", "10"],
+        ["NC", "10", "100"],
+        ["OM", "1", "10"],
+        ["TIA", "0.1", "1"],
+        ["ZETA", "1", "10"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-21-may-2025",
+      "application_window_utc": ["2025-05-23T06:00:00Z", "2025-05-23T10:00:00Z"],
+      "effective_utc": "2025-05-23T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["ACT", "1", "10"],
+        ["BIO", "1", "10"],
+        ["PROMPT", "100", "10"],
+        ["ZERO", "1000", "10000"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-241211",
+      "application_window_utc": ["2024-12-12T08:00:00Z", "2024-12-12T10:00:00Z"],
+      "effective_utc": "2024-12-12T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["CRV", "10", "1"],
+        ["CTC", "10", "1"],
+        ["DEGEN", "1000", "100"],
+        ["FTM", "10", "1"],
+        ["MOVE", "100", "10"],
+        ["OL", "100", "10"],
+        ["PEPE", "1000000", "100000"],
+        ["PNUT", "10", "1"],
+        ["SD", "10", "1"],
+        ["UNI", "1", "0.1"],
+        ["WIN", "100000", "10000"],
+        ["XNO", "10", "1"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-the-minimum-trade-amount-of-spots-6-mar-2025",
+      "application_window_utc": ["2025-03-10T06:00:00Z", "2025-03-10T10:00:00Z"],
+      "effective_utc": "2025-03-10T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_min_amount", "min_amount"],
+      "rows": [
+        ["DOGS", "100", "1000"],
+        ["GOAT", "1", "10"],
+        ["RUNECOIN", "100", "1000"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-for-some-spot-trading-pairs-apr-17-2025",
+      "application_window_utc": ["2025-04-22T06:00:00Z", "2025-04-22T10:00:00Z"],
+      "effective_utc": "2025-04-22T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ACT", "0.0001", "0.00001"],
+        ["AEVO", "0.0001", "0.00001"],
+        ["AIXBT", "0.0001", "0.00001"],
+        ["BADGER", "0.001", "0.0001"],
+        ["BAL", "0.001", "0.0001"],
+        ["BICO", "0.0001", "0.00001"],
+        ["BLUR", "0.0001", "0.00001"],
+        ["CATI", "0.0001", "0.00001"],
+        ["CTXC", "0.0001", "0.00001"],
+        ["DEP", "0.000001", "0.0000001"],
+        ["EIGEN", "0.001", "0.0001"],
+        ["KISHU", "0.000000000001", "0.0000000000001"],
+        ["LRC", "0.0001", "0.00001"],
+        ["MAGIC", "0.0001", "0.00001"],
+        ["ME", "0.001", "0.0001"],
+        ["NULS", "0.0001", "0.00001"],
+        ["PHA", "0.0001", "0.00001"],
+        ["SATS", "0.0000000001", "0.00000000001"],
+        ["ZENT", "0.00001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-for-some-spot-trading-pairs-apr-28-2025",
+      "application_window_utc": ["2025-04-30T07:09:00Z", "2025-04-30T07:11:00Z"],
+      "effective_utc": "2025-04-30T07:11:00Z",
+      "order_policy": "cancel_off_tick",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["OL", "0.000001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-for-some-spot-trading-pairs-feb-13-2025",
+      "application_window_utc": ["2025-02-18T06:00:00Z", "2025-02-18T10:00:00Z"],
+      "effective_utc": "2025-02-18T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ACE", "0.001", "0.0001"],
+        ["API3", "0.001", "0.0001"],
+        ["ARKM", "0.001", "0.0001"],
+        ["BAND", "0.001", "0.0001"],
+        ["GMT", "0.0001", "0.00001"],
+        ["MERL", "0.0001", "0.00001"],
+        ["PIXEL", "0.0001", "0.00001"],
+        ["POLYDOGE", "0.00000000001", "0.000000000001"],
+        ["RPL", "0.01", "0.001"],
+        ["RSS3", "0.0001", "0.00001"],
+        ["RUNECOIN", "0.000001", "0.0000001"],
+        ["SNX", "0.001", "0.0001"],
+        ["SPURS", "0.001", "0.0001"],
+        ["WIF", "0.001", "0.0001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-for-some-spot-trading-pairs-mar-13-2025",
+      "application_window_utc": ["2025-03-17T06:00:00Z", "2025-03-17T10:00:00Z"],
+      "effective_utc": "2025-03-17T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ALCX", "0.01", "0.001"],
+        ["BIO", "0.0001", "0.00001"],
+        ["CELR", "0.00001", "0.000001"],
+        ["CFX", "0.0001", "0.00001"],
+        ["ENJ", "0.0001", "0.00001"],
+        ["GLMR", "0.0001", "0.00001"],
+        ["GODS", "0.0001", "0.00001"],
+        ["GRT", "0.0001", "0.00001"],
+        ["ICX", "0.0001", "0.00001"],
+        ["MEMEFI", "0.000001", "0.0000001"],
+        ["MENGO", "0.0001", "0.00001"],
+        ["MLN", "0.01", "0.001"],
+        ["NMR", "0.01", "0.001"],
+        ["PRCL", "0.0001", "0.00001"],
+        ["RACA", "0.0000001", "0.00000001"],
+        ["SSV", "0.01", "0.001"],
+        ["W", "0.0001", "0.00001"],
+        ["WLD", "0.001", "0.0001"],
+        ["WOO", "0.0001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-j-usdt-spot-trading-pair-20250716",
+      "application_window_utc": ["2025-07-23T06:00:00Z", "2025-07-23T10:00:00Z"],
+      "effective_utc": "2025-07-23T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["J", "0.0001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spot-margin-and-perpetual-futures-20250702",
+      "application_window_utc": ["2025-07-09T06:00:00Z", "2025-07-09T10:00:00Z"],
+      "effective_utc": "2025-07-09T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["CITY", "0.001", "0.0001"],
+        ["ERN", "0.001", "0.0001"],
+        ["HMSTR", "0.000001", "0.0000001"],
+        ["ILV", "0.01", "0.001"],
+        ["ONE", "0.00001", "0.000001"],
+        ["PYTH", "0.0001", "0.00001"],
+        ["XCH", "0.01", "0.001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spot-margin-and-perpetual-futures-20250912",
+      "application_window_utc": ["2025-09-19T07:03:00Z", "2025-09-19T07:05:00Z"],
+      "effective_utc": "2025-09-19T07:05:00Z",
+      "order_policy": "cancel_off_tick",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["IP", "0.0001", "0.001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spot-margin-and-perpetual-futures-20250923",
+      "application_window_utc": ["2025-09-24T06:00:00Z", "2025-09-24T10:00:00Z"],
+      "effective_utc": "2025-09-24T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["UXLINK", "0.0001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spot-margin-and-perpetual-futures-20250923",
+      "application_window_utc": ["2025-09-29T06:00:00Z", "2025-09-29T10:00:00Z"],
+      "effective_utc": "2025-09-29T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["TNSR", "0.0001", "0.00001"],
+        ["G", "0.00001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spot-margin-and-perpetual-futures-20251010",
+      "application_window_utc": ["2025-10-13T06:00:00Z", "2025-10-13T10:00:00Z"],
+      "effective_utc": "2025-10-13T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["RESOLV", "0.0001", "0.00001"],
+        ["OAS", "0.00001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-20250901",
+      "application_window_utc": ["2025-09-04T06:00:00Z", "2025-09-04T10:00:00Z"],
+      "effective_utc": "2025-09-04T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ELON", "0.0000000001", "0.00000000001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-20251014",
+      "application_window_utc": ["2025-10-17T06:00:00Z", "2025-10-17T10:00:00Z"],
+      "effective_utc": "2025-10-17T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ASP", "0.0001", "0.00001"],
+        ["DAO", "0.0001", "0.00001"],
+        ["DOGS", "0.0000001", "0.00000001"],
+        ["LUNA", "0.0001", "0.00001"],
+        ["MASK", "0.001", "0.0001"],
+        ["ONT", "0.0001", "0.00001"],
+        ["NOT", "0.000001", "0.0000001"],
+        ["PARTI", "0.0001", "0.00001"],
+        ["RVN", "0.00001", "0.000001"],
+        ["VRA", "0.000001", "0.0000001"],
+        ["ZIL", "0.00001", "0.000001"],
+        ["ZKJ", "0.0001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-20251021",
+      "application_window_utc": ["2025-10-24T06:00:00Z", "2025-10-24T10:00:00Z"],
+      "effective_utc": "2025-10-24T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ANIME", "0.00001", "0.000001"],
+        ["EGLD", "0.01", "0.001"],
+        ["ETHW", "0.001", "0.0001"],
+        ["LOOKS", "0.00001", "0.000001"],
+        ["METIS", "0.01", "0.001"],
+        ["ZEUS", "0.0001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-20251105",
+      "application_window_utc": ["2025-11-07T06:00:00Z", "2025-11-07T10:00:00Z"],
+      "effective_utc": "2025-11-07T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["BOME", "0.000001", "0.0000001"],
+        ["GALA", "0.00001", "0.000001"],
+        ["GMX", "0.01", "0.001"],
+        ["ID", "0.0001", "0.00001"],
+        ["JTO", "0.001", "0.0001"],
+        ["KAIA", "0.0001", "0.00001"],
+        ["KSM", "0.01", "0.001"],
+        ["NC", "0.00001", "0.000001"],
+        ["OM", "0.0001", "0.00001"],
+        ["TIA", "0.001", "0.0001"],
+        ["ULTI", "0.000001", "0.0000001"],
+        ["UMA", "0.001", "0.0001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-20251114",
+      "application_window_utc": ["2025-11-19T06:00:00Z", "2025-11-19T10:00:00Z"],
+      "effective_utc": "2025-11-19T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["BANANA", "0.01", "0.001"],
+        ["CLV", "0.00001", "0.000001"],
+        ["CXT", "0.00001", "0.000001"],
+        ["JOE", "0.0001", "0.00001"],
+        ["MAJOR", "0.0001", "0.00001"],
+        ["PNUT", "0.0001", "0.00001"],
+        ["YGG", "0.0001", "0.00001"],
+        ["ZETA", "0.0001", "0.00001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-20251201",
+      "application_window_utc": ["2025-12-05T06:00:00Z", "2025-12-05T10:00:00Z"],
+      "effective_utc": "2025-12-05T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["BERA", "0.001", "0.0001"],
+        ["ELF", "0.0001", "0.00001"],
+        ["FOXY", "0.000001", "0.0000001"],
+        ["FXS", "0.001", "0.0001"],
+        ["SCR", "0.0001", "0.00001"],
+        ["SLP", "0.000001", "0.0000001"],
+        ["WAXP", "0.00001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-20251209",
+      "application_window_utc": ["2025-12-18T06:00:00Z", "2025-12-18T10:00:00Z"],
+      "effective_utc": "2025-12-18T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ACH", "0.00001", "0.000001"],
+        ["LINEA", "0.00001", "0.000001"],
+        ["MINA", "0.0001", "0.00001"],
+        ["S", "0.0001", "0.00001"],
+        ["WCT", "0.0001", "0.00001"],
+        ["ZEN", "0.01", "0.001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-20251222",
+      "application_window_utc": ["2025-12-24T06:00:00Z", "2025-12-24T10:00:00Z"],
+      "effective_utc": "2025-12-24T10:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ATH", "0.00001", "0.000001"],
+        ["AXS", "0.001", "0.0001"],
+        ["DORA", "0.00001", "0.000001"],
+        ["IOTA", "0.0001", "0.00001"],
+        ["MEME", "0.000001", "0.0000001"],
+        ["MEW", "0.000001", "0.0000001"],
+        ["ORBS", "0.00001", "0.000001"],
+        ["PEOPLE", "0.00001", "0.000001"],
+        ["PIXEL", "0.00001", "0.000001"],
+        ["RDNT", "0.00001", "0.000001"],
+        ["STRK", "0.0001", "0.00001"],
+        ["T", "0.00001", "0.000001"]
+      ]
+    },
+    {
+      "url": "https://www.okx.com/help/okx-to-adjust-tick-size-of-spots-margins-and-futures-jan-10-2025",
+      "application_window_utc": ["2025-01-13T07:00:00Z", "2025-01-13T09:00:00Z"],
+      "effective_utc": "2025-01-13T09:00:00Z",
+      "order_policy": "preserve",
+      "fields": ["base", "previous_price_tick", "price_tick"],
+      "rows": [
+        ["ULTI", "0.00001", "0.000001"]
+      ]
+    }
+  ]
+}

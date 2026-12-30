@@ -9,6 +9,8 @@
 
 namespace grid {
 
+class Units;
+
 namespace sweep::units { struct NumericAccess; }
 
 class Error : public std::runtime_error {
@@ -19,11 +21,13 @@ public:
 // Exact ratios for order placement and original float32 uncertainty. Ordinary
 // reduced fractions stay in native integers; large planner values fall back to
 // bounded BIGNUM arithmetic. Neither path uses binary floating point.
-// Ledger storage is explicitly quantized int64; never use a ratio as an implicit
+// Currency storage is explicitly quantized (wide Units in the native runtime);
+// archived int64 consumers must narrow explicitly. Never use a ratio as an implicit
 // permission to post a fractional currency quantum.
 class Rational {
 public:
     explicit Rational(std::int64_t value = 0);
+    explicit Rational(const Units& value);
     explicit Rational(std::string_view decimal);
     Rational(const Rational& other);
     Rational(Rational&&) noexcept = default;

@@ -1,4 +1,5 @@
 #include "trace.hpp"
+#include "instrument_policy.hpp"
 
 #include "engine.hpp"
 #include "simulator.hpp"
@@ -381,6 +382,8 @@ StudyConfig read_study(const std::string& path) {
             throw Error("replay source requires a BASE/QUOTE symbol");
         const auto quote = source.scope.symbol.substr(separator + 1);
         if (quote != "USDT") throw Error("USDT-only policy: replay sources must be quoted in USDT");
+        if (!instrument_exclusion(source.scope.venue, source.scope.symbol.substr(0, separator)).empty())
+            throw Error("leveraged products are outside the spot trading universe");
         if (result.reporting_currency.empty()) result.reporting_currency = quote;
         else if (quote != result.reporting_currency) throw Error("replay sources require one common quote currency");
         if (!markets.emplace(source.scope.venue, source.scope.symbol).second || !paths.insert(source.path).second)

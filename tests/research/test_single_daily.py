@@ -27,7 +27,6 @@ def single_plan(tmp_path: Path, market: dict[str, Any], feature: dict[str, Any])
     job.update(
         balance_statistics="daily",
         buy_age_tp_study_v1=True,
-        delay_buy_1m_v1=True,
         grid_buy_policy_v2="skip",
         single_daily_v1=True,
         release_closed_pairs_on_global_tp_v1=True,
@@ -96,8 +95,10 @@ def test_single_daily_quarter_hour_without_age(
         # Equality at 95 does not fill. Crossing several levels only fills the funded one.
         assert phases[1]["at"] == start + 3 * 60_000
         assert F(phases[1]["fills"][0][2]) == 95
-        assert phases[1]["audit"][0][6] == start + 60_000
-        assert F(phases[1]["audit"][0][7]) == 99
+        # The seed immediately funds the first lower order.
+        assert phases[1]["audit"][0][6] == start
+        assert F(phases[1]["audit"][0][7]) == 100
+        assert "delay_buy_1m_v1" not in row
     paused = tmp_path / "paused"
     stopped = dict(plan, output_dir=str(paused / "engine"), stop_after_blocks=2)
     runner.engine_run(binary, stopped, paused, expected_codes=(3,))
@@ -131,7 +132,8 @@ def test_single_daily_requires_strict_audit(tmp_path: Path, request: pytest.Fixt
             ),
             dict(plan, single_daily_v1=False),
             dict(plan, grid_buy_policy_v2="wait"),
-            dict(plan, delay_buy_1m_v1=False),
+            dict(plan, delay_buy_1m_v1=True),
+            dict(plan, configurations=[dict(config, delay_buy_1m_v1=True)]),
             dict(plan, joint_daily_v1=[[0, 1]]),
             dict(plan, shared_joint_right_v1=True),
             dict(plan, balance_statistics="summary"),

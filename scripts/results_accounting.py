@@ -7,6 +7,7 @@ import hashlib
 import os
 from collections.abc import Iterator, Mapping
 from contextlib import closing
+from datetime import UTC, date, datetime
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -16,12 +17,13 @@ import msgpack  # type: ignore[import-untyped]
 
 from scripts import research_sweep as runner
 from scripts import research_sweep_matrix as matrix
+from scripts.realized_metrics import monthly_realized_pnl
 from scripts.research_sweep_binary import FRAME_HEADER
 from scripts.results_viewer_jobs import DetailCatalog, _ext
 
 METRICS = (
     "equity",
-    "rp",
+    "rp",  # Legacy binary slot for signed realized PnL. Its position is immutable.
     "quote_total",
     "quote_free",
     "quote_used",
@@ -56,6 +58,37 @@ PROFIT_BASES = {
     "profit_30d_pct_mean": "spent_mean",
 }
 PROFIT_FIELDS = ("profit_closed", "profit_30d", *PROFIT_BASES)
+# Compact exact components shared by the gallery card and daily replay.
+# Keep the denominator amounts, not six redundant percentages.
+RP_30D_FIELDS = (
+    "rp_30d",
+    "spent_mean",
+    "spent_median",
+    "committed_mean",
+    "committed_median",
+    "committed_max",
+)
+
+
+def calendar_months(first: date, last: date) -> int:
+    """Count the selected UTC calendar months, including months without fills."""
+    if last < first:
+        raise ValueError("Invalid research window")
+    return (last.year - first.year) * 12 + last.month - first.month + 1
+
+
+def window_months(start_ms: int, end_ms: int) -> int:
+    """Accounting windows use an exclusive end, unlike the gallery date labels."""
+    if end_ms <= start_ms:
+        raise ValueError("Empty research window")
+    return calendar_months(
+        datetime.fromtimestamp(start_ms // 1000, UTC).date(),
+        datetime.fromtimestamp((end_ms - 1) // 1000, UTC).date(),
+    )
+
+
+# Compatibility for readers of historical publications.
+monthly_rp = monthly_realized_pnl
 
 
 def annual_rp_per_month(scope: Mapping[str, Any], units: str = "pct") -> Fraction | None:
@@ -63,12 +96,12 @@ def annual_rp_per_month(scope: Mapping[str, Any], units: str = "pct") -> Fractio
     peak = Fraction(scope["spent_max"])
     if peak < 0:
         raise ValueError("Negative peak spent")
-    monthly = Fraction(scope["rp"]) / 12
+    monthly = monthly_realized_pnl(scope, 12)
     if units == "usdt":
         return monthly
     if units != "pct":
         raise ValueError("Unknown display units")
-    return 100 * monthly / peak if peak else None
+    return 100 * monthly / peak if peak and monthly is not None else None
 
 
 def profit_metrics(profit_closed: Fraction, scope: Mapping[str, Any]) -> dict[str, str | None]:

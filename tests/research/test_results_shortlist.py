@@ -192,7 +192,7 @@ def test_period_route_uses_same_scope_and_dates_in_table_card_and_return(
     app.query_params["config"] = "config-1"
     app.run()
     assert not app.exception and not app.selectbox
-    assert app.dataframe[0].value["PnL / пик spent, %"].tolist() == [60, 60]
+    assert app.dataframe[0].value["Общий PnL / пик spent, %"].tolist() == [60, 60]
     assert app.dataframe[1].value["Месяц (UTC)"].tolist() == ["2025-12"] * 2 + ["2026-03"] * 2
     assert "scope=gate&amp;period=history" in app.get("html")[0].proto.body
     del app.query_params["config"]

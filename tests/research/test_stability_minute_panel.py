@@ -36,11 +36,12 @@ def test_reject_wrong_restart_or_mixed_cadences(group: str) -> None:
         release_closed_pairs_on_venue_tp_v1=not group.endswith("hold"),
         reprice_sell_on_scope_tp_v1=True,
         reprice_sell_on_new_minute_v1=True,
-        delay_buy_1m_v1=True,
         grid_buy_policy_v2="skip",
         single_daily_v1=True,
     )
     validate_plan(plan, group)
+    # Reading an authenticated archive keeps the original execution semantics.
+    validate_plan(dict(plan, delay_buy_1m_v1=True), group)
     change: dict[str, Any]
     for change in (
         {"release_closed_pairs_on_venue_tp_v1": group.endswith("hold")},

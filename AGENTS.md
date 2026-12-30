@@ -1,5 +1,93 @@
 # GRID implementation rules
 
+## Python live owner — owner decision, 2026-12-22
+
+The owner explicitly selected implementation of the live trading strategy in
+Python using the C++ configuration and risk-management settings. This supersedes
+the earlier requirement that C++ execute live financial/strategy decisions.
+Keep C++ research as the configuration/behavior reference and compare exact
+decisions in offline conformance tests; do not claim shared implementation.
+The new Python owner must not require a C++ shared library. Preserve existing
+native/legacy runtimes and immutable research artifacts for comparison/recovery.
+Raw-binary runtime persistence, independent venue funding, minimum-lot full-grid
+reservation, one aggregate SELL, unknown-order ownership and cancellation finality
+remain mandatory. Unsupported research options must fail explicitly. Python and
+C++ may share configuration semantics, never pooled cross-venue cash.
+Implementation and local tests are authorized; private account access, credentials,
+real/sandbox orders, deployment and live activation remain separately gated.
+GitHub Free only. Record implementation and actual validation in docs/LIVE_CORE.md.
+
+The owner subsequently requested optimized multiprocessing batches and smoke
+tests. Use spawned, bounded, read-only workers for binary history preparation;
+keep one financial owner and writer. Order batches retain atomic durable attempts
+before bounded asynchronous I/O, with per-venue limits and no blind retries.
+Caller cancellation must not abandon admitted work or release ownership early.
+Only explicit invented accounts are admitted by the new batch gateway. This
+authorizes implementation and local smoke tests, not exchange access or activation.
+
+The owner clarified the current performance priority: optimize normal runtime
+(ticks, order acknowledgements, fills and TP replacement), not startup or history
+loading. Keep the strategy simple; remove measured redundant processing before
+adding parallelism or a native backend. Asking about C++ acceleration did not
+change the Python-owner architecture decision.
+
+## Shared C++ live core — owner decisions, 2026-12-19
+
+The owner now requests implementation and local testing of a real spot engine
+using the current research-sweep LIMIT strategy as the single C++ source of
+truth. This supersedes earlier Python-strategy, SQLite-runtime and C++-research-
+only restrictions for the new engine. Use C++20 for shared strategy, financial
+state and execution decisions; Python is only the official CCXT I/O bridge.
+All new runtime data, including orders, fills, ledger and audit, must use raw
+binary files. Readable configuration and reports are allowed. Preserve imported
+specifications, existing Python behavior, old ledgers and immutable research
+artifacts; record the amendment in docs/LIVE_CORE.md.
+
+One selected C++ configuration applies across enabled venues. Discover and rank
+all eligible active unleveraged spot USDT pairs; trade the configured selection.
+The acceptance workload is all such symbols on the seven target venues, with
+dynamic venue containers rather than a seven-venue implementation limit.
+History comes from verified local binary inputs plus bounded CCXT backfill;
+symbols wait for their configured history requirements. This is a design choice,
+not authorization to reuse completed public-run permissions.
+
+The owner selected result UID `a9ec5f1be419a1daa8d8828edcba6255` for the first
+engine test. It resolves to `full-P12` in the saved 24-month OHLC B1 rules study:
+step 5%, depth 60%, pair TP 8%, venue TP 5%, global TP 2%, protected/fixed top 40,
+hourly review and venue seats, with fully posted grids and independent TP cycles.
+`research/live_profile_p12.json` binds its exact row and relevant plan options to
+local source hashes. It is a selection receipt, not a runnable live configuration.
+Historical B1 assumptions must never authorize unverified live market rules.
+
+The owner explicitly approved this order sequence: reserve the complete BUY
+grid plus fees; submit every eligible BUY LIMIT without waiting for the first
+BUY acknowledgement or fill; place one aggregate TP SELL only when confirmed
+fills provide a sellable quantity; replace it only after confirmed cancellation
+and reconciliation of its final fills. Insufficient funding waits for the whole
+grid; never shorten it to fit cash. Unknown submissions/cancellations retain
+ownership and reservations. No overlapping possibly active aggregate SELLs.
+
+Implementation and offline tests are authorized. Existing account/venue evidence,
+observed soak and live activation gates remain open. Do not access credentials,
+place exchange/sandbox orders, deploy, or claim seven-venue acceptance from mocks.
+GitHub Free only and the existing local-validation policy still apply.
+
+The owner subsequently approved implementation of binary persistence, portfolio
+integration and the CCXT bridge. Every venue is funded separately. Reuse the
+C++ venue-funding work in `sweep_venue_funding.inc`, discussed in
+`codex://threads/01a1eefb-340a-7123-8583-428213508c54`; do not introduce pooled
+cross-venue capital or automatic transfers. Its 10,000 USDT research budget and
+30-day allocation comparison are study settings, not live account funding.
+The approved implementation plan includes bounded public validation on the seven
+target venues: at most 256 HTTP attempts and 128 MiB per venue, within 15 minutes.
+This does not permit private account reads, credentials, exchange/sandbox orders
+or deployment. Preserve binary evidence and report unavailable markets/history.
+`gridctl native` owns the new binary paper runtime; the existing Python/SQLite
+runtime retains its original behavior. Only an explicit finite invented account
+can clear native recovery in this increment. A successful public catalogue read
+cannot grant account or send authority. See `docs/LIVE_CORE.md` for current
+implementation, local evidence and remaining limits.
+
 Read the full PRD, ADR-0001, acceptance plan and master implementation prompt
 under `docs/` before editing. They are authoritative over the legacy simulator.
 User instructions take precedence. Preserve imported specifications verbatim;
@@ -928,3 +1016,65 @@ Keep any remaining position and its last observed valuation in the result.
 Exclude forced-exit variants from strategy selection and preserve their archived
 evidence. Check the run plan, SELL trace and monthly pause receipts against this
 constraint before including a new experiment in the comparison.
+
+## Offline backtest CPU use — owner clarification, 2026-12-30
+
+Use the available CPU capacity up to all 32 cores on this host for every
+new GRID research run. Use the current C++ build and the shared replay
+scheduler so that active packets can receive spare workers during execution.
+Keep the memory limits, independent financial state, minute resolution,
+lossless compression and checkpoint integrity. Measure actual CPU time and
+throughput separately from assigned slots. Preserve pinned runs and their
+original binaries when resuming. This preference applies to offline research.
+
+## Independent backtest storage — owner clarification, 2026-12-30
+
+Keep each GRID study independently removable. New replays must own their
+working data and results, and must run without opening a previous study's
+results, packet directories or checkpoints. Pin a single input set per study.
+Keep immutable candles and versioned reusable inputs separate from run output.
+Always share market calendars across GRID studies. Pin the exact content
+hash and link to its read-only revision in shared-research-inputs/calendars-v1.
+Never copy a calendar into a new study or change a previous revision in place.
+On an authorized retirement, check pending comparisons and publication links
+as well as the study directory. Preserve other runs and the source datasets.
+See `docs/RESEARCH_SWEEP.md` for the P12 preparation and inventory commands.
+
+## Wick risk and diversification — owner clarification, 2026-12-30
+
+Treat long upper or lower shadows with a small open-to-close move as a
+market-impact risk, especially when they recur. Even a minimum order may
+move a thin market. OHLC alone cannot establish executable depth. Report
+exposure to these candles alongside profitability, holding time and actual
+diversification across markets and venues. Use only evidence available at
+the time of a decision and preserve fills on resting orders. Keep listing-
+based BUY spacing separate from the configured local SELL take-profit.
+
+## Announced delistings — offline owner clarification, 2026-12-30
+
+The owner added one exception to TP-only closure for the new research
+series. On the first actionable announcement of a delisting, withdraw the
+BUY grid and immediately offer the sellable balance in one aggregate LIMIT
+SELL. Keep the usual venue rules, fees, strict later crossing and ownership
+of any outstanding exit. Book the signed result of a calendar sale separately
+from TP. A missing price, unfilled order or stop cannot release spent.
+Use the shared calendar. Preserve older plans as historical controls.
+This change does not authorize exchange access or affect the live owner.
+
+## Current GRID experiments and publication — 2026-12-30
+
+The owner superseded the earlier recurring-shadow preference above.
+For new runs, use listing counts to set BUY spacing and exclude repeated
+shadows from the rating. Keep ordinary volatility and execute crossed
+resting orders in full in the offline model. Preserve older profiles as
+labelled controls. The primary listing study uses all observed EQB quote
+paths for counting and trades only eligible spot USDT pairs. Keep the
+local SELL percentage independent in that study. The trader comparison
+explicitly tests separate step-linked local TP formulas.
+
+Publish each verified GRID study to the existing local Streamlit gallery.
+Use the standard runner with minute balances. For standalone experimental
+workers, register the four-window study with scripts.mr_experiment as soon
+as its plans are written. Keep the durable destination under /opt/grid-runs.
+Use the shared calendar. Verify the actual published records before claiming
+completion. Never import or modify the independent /opt/grid_mr prototype.

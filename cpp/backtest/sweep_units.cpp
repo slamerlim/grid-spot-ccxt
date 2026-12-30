@@ -293,6 +293,26 @@ unsigned Integer::bit_width() const noexcept {
     return upper != 0 ? 64U + static_cast<unsigned>(std::bit_width(upper)) :
         static_cast<unsigned>(std::bit_width(static_cast<std::uint64_t>(absolute)));
 }
+void Integer::write_signed_le(char* destination, unsigned width) const {
+    if (width > 256 || bit_width() >= width * 8U) throw Error("minute integer exceeds column width");
+    if (!big_) {
+        auto bits = static_cast<unsigned __int128>(small_);
+        const auto n = std::min(width, 16U);
+        for (unsigned i = 0; i < n; ++i, bits >>= 8U) destination[i] = static_cast<char>(bits & 255U);
+        std::fill(destination + n, destination + width, small_ < 0 ? static_cast<char>(-1) : char(0));
+        return;
+    }
+    auto* bytes = reinterpret_cast<unsigned char*>(destination);
+    if (BN_bn2lebinpad(big_.get(), bytes, static_cast<int>(width)) != static_cast<int>(width))
+        throw Error("failed to encode minute integer");
+    if (sign() < 0) {
+        unsigned carry = 1;
+        for (unsigned i = 0; i != width; ++i) {
+            const auto v = (bytes[i] ^ 255U) + carry;
+            bytes[i] = static_cast<unsigned char>(v); carry = v >> 8U;
+        }
+    }
+}
 int Integer::large_sign() const noexcept {
     return BN_is_zero(big_.get()) != 0 ? 0 : (BN_is_negative(big_.get()) != 0 ? -1 : 1);
 }
@@ -425,6 +445,15 @@ Integer Scale::encode(const Rational& value) const {
 }
 Rational Scale::decode(const Integer& value) const {
     return NumericAccess::rational(value, denominator_);
+}
+bool Scale::at_most(const Integer& value, const Rational& limit) const {
+    // Compare exact fractions once. Reducing every cumulative BUY commitment
+    // to lowest terms is only necessary when the intermediate would overflow.
+    const auto [n, d] = NumericAccess::parts(limit);
+    if (NumericAccess::bits(value) + NumericAccess::bits(d) > maximum_bits ||
+        NumericAccess::bits(denominator_) + NumericAccess::bits(n) > maximum_bits)
+        return decode(value) <= Rational(limit);
+    return value * d <= denominator_ * n;
 }
 std::string Scale::render(const Integer& value) const {
     std::string result;

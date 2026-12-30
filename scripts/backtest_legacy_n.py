@@ -18,6 +18,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from grid.instruments import instrument_exclusion
 from scripts.backtest_progress import engine_error, publish
 from scripts.module1_study import read_json
 from scripts.module1_verify_sources import identity, run_child, sha256, utc_ms, write_json
@@ -203,7 +204,7 @@ class ArchiveCatalog:
             records=size // 24,
             spot_unverified=True,
             likely_leveraged=bool(
-                re.search(r"(?:[235][LS]|BULL|BEAR|UP|DOWN)$", row["market"].split("/")[0], re.I)
+                instrument_exclusion(row["venue"], row["market"].split("/")[0])
             ),
         )
         data = self.precision_snapshot(row["venue"])

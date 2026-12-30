@@ -1,18 +1,22 @@
 #include "engine.hpp"
+#include "venue_funding.hpp"
 
 #include "history.hpp"
 
 #include <algorithm>
 #include <set>
 #include <sstream>
+#include <type_traits>
 
 namespace grid {
 namespace {
-Rational value(std::int64_t units, const Rational& quantum) { return Rational(units) * quantum; }
-Rational base(std::int64_t units, const EngineContext& context) { return value(units, context.base_quantum); }
-Rational quote(std::int64_t units, const EngineContext& context) { return value(units, context.quote_quantum); }
-std::int64_t base_units(const Rational& amount, const EngineContext& context) { return amount.exact_units(context.base_quantum); }
-std::int64_t quote_units(const Rational& amount, const EngineContext& context) { return amount.exact_units(context.quote_quantum); }
+Rational value(const Units& units, const Rational& quantum) {
+    return units == 0 ? Rational() : Rational(units) * quantum;
+}
+Rational base(const Units& units, const EngineContext& context) { return value(units, context.base_quantum); }
+Rational quote(const Units& units, const EngineContext& context) { return value(units, context.quote_quantum); }
+Units base_units(const Rational& amount, const EngineContext& context) { return Units::exact(amount, context.base_quantum); }
+Units quote_units(const Rational& amount, const EngineContext& context) { return Units::exact(amount, context.quote_quantum); }
 EngineOrder& order(EngineState& state, std::int64_t id) {
     for (auto& item : state.orders) if (item.id == id) return item;
     throw Error("unknown allocation order");
@@ -40,9 +44,9 @@ Transition block(EngineState state, std::string reason, bool accepted = false) {
 void append(std::vector<Command>& target, std::vector<Command> source) {
     target.insert(target.end(), std::make_move_iterator(source.begin()), std::make_move_iterator(source.end()));
 }
-std::int64_t token_balance(const EngineState& state, std::string_view currency) {
+Units token_balance(const EngineState& state, std::string_view currency) {
     const auto found = state.fee_balances.find(std::string(currency));
-    return found == state.fee_balances.end() ? 0 : found->second;
+    return found == state.fee_balances.end() ? Units(0) : found->second;
 }
 bool funding_shortfall(const EngineState& state, const EngineContext& context) {
     std::set<std::string> currencies;
@@ -65,7 +69,7 @@ void cancel(EngineState& state, std::int64_t id, std::vector<Command>& commands)
     item.cancel_requested = true;
     commands.push_back({"Cancel", std::nullopt, id, {}});
 }
-void consume_lots(std::vector<EngineLot>& lots, std::int64_t amount) {
+void consume_lots(std::vector<EngineLot>& lots, Units amount) {
     std::vector<EngineLot> remaining;
     for (auto lot : lots) {
         const auto consumed = std::min(lot.quantity, amount);
@@ -78,6 +82,8 @@ void consume_lots(std::vector<EngineLot>& lots, std::int64_t amount) {
 }
 EngineState apply_fill(const EngineState& original, const FillEvent& fill, const EngineContext& context) {
     const auto& old = order(original, fill.order_id);
+    if (context.sweep_orders && (fill.trade_id.empty() || fill.trade_id.size() > 256))
+        throw Error("missing or oversized execution identity");
     if (!fill.fees) throw Error("fill fee evidence missing");
     if (fill.fees->size() > 16) throw Error("fill fee count exceeds bound");
     for (const auto& fee : *fill.fees) {
@@ -104,7 +110,7 @@ EngineState apply_fill(const EngineState& original, const FillEvent& fill, const
             if (!fee.quote_value) throw Error("actual third-token fee conversion missing");
             token_cost = token_cost + *fee.quote_value;
             auto& balance = state.fee_balances[fee.currency];
-            balance = checked_sub(balance, fee.amount.exact_units(context.token_quantum));
+            balance = checked_sub(balance, Units::exact(fee.amount, context.token_quantum));
             if (balance < 0) throw Error("fee exceeds allocated token funds");
         }
     }
@@ -116,6 +122,7 @@ EngineState apply_fill(const EngineState& original, const FillEvent& fill, const
         if (quantity <= 0) throw Error("nonpositive net BUY quantity");
         state.quote_cash = checked_sub(checked_sub(state.quote_cash, gross_units), actual_quote_fee);
         state.position_cost = checked_add(state.position_cost, quote_units(gross + quote_fee + token_cost, context));
+        if (context.sweep_orders) state.position_principal = checked_add(state.position_principal, gross_units);
         bool found = false;
         for (auto& lot : state.lots) if (lot.order_id == old.id) {
             const Rational weighted = (((base(lot.quantity, context) * lot.execution_price).decimal96() +
@@ -134,6 +141,12 @@ EngineState apply_fill(const EngineState& original, const FillEvent& fill, const
                           .rounded(context.policy.cost_quantum, false), context);
         state.quote_cash = checked_sub(checked_add(state.quote_cash, gross_units), actual_quote_fee);
         state.position_cost = checked_sub(state.position_cost, basis);
+        if (context.sweep_orders) {
+            const auto principal = quantity == owned ? state.position_principal
+                : quote_units((quote(state.position_principal, context) * base(quantity, context) / base(owned, context))
+                              .rounded(context.policy.cost_quantum, false), context);
+            state.position_principal = checked_sub(state.position_principal, principal);
+        }
         state.realized_pnl = checked_add(state.realized_pnl,
             quote_units(gross - quote_fee - token_cost - quote(basis, context), context));
         consume_lots(state.lots, quantity);
@@ -159,6 +172,8 @@ bool apply_report(EngineState& state, const ReportEvent& report, const EngineCon
     if (cumulative < 0) throw Error("invalid cumulative amount");
     if (cumulative > item.amount) throw Error("order report exceeds requested amount");
     if (report.status == "open") {
+        if (context.sweep_orders && report.reconciled && item.terminal())
+            throw Error("current OPEN report contradicts terminal order");
         if (item.terminal()) return false;
         if (cumulative > item.filled) throw Error("order report has unposted fills");
         const bool changed = !item.acknowledged || item.unknown;
@@ -185,9 +200,9 @@ EngineOrder new_order(EngineState& state, const EngineContext& context, bool buy
     if (static_cast<std::size_t>(working_count) >= context.policy.max_open_orders) throw Error("open-order cap reached");
     if (state.orders.size() >= context.policy.max_order_records) throw Error("order history capacity requires durable checkpoint");
     if (!buy && active_sell(state)) throw Error("SELL slot already occupied");
-    std::map<std::string, std::int64_t> integer_reserves;
+    std::map<std::string, Units> integer_reserves;
     for (const auto& [currency, amount_reserved] : reserves) {
-        const auto units = amount_reserved.exact_units(context.quantum(currency));
+        const auto units = Units::exact(amount_reserved, context.quantum(currency));
         if (units < 0) throw Error("negative order reserve");
         if (currency != "BASE" && currency != "QUOTE" &&
             units > checked_sub(token_balance(state, currency), reserved(state, context, currency)))
@@ -243,6 +258,8 @@ Command buy(EngineState& state, const EngineContext& context, const Rational& pr
 bool EngineContext::fresh(std::int64_t observed_ms) const { return observed_ms <= now_ms && now_ms - observed_ms <= policy.max_source_age_ms; }
 void EngineContext::validate_limit(const Rational& price, const Rational& amount, bool buy) const {
     if (!market.valid(price, amount, buy)) throw Error("LIMIT order violates market constraints");
+    if (sweep_orders && !sweep::orders::fits(sweep_orders->rules, price, amount))
+        throw Error("LIMIT order violates sweep market constraints");
     const auto& ratio = buy ? buy_price_max_ratio : sell_price_min_ratio;
     if (!ratio) return;
     if (ratio->sign() <= 0) throw Error("invalid LIMIT price-protection ratio");
@@ -256,13 +273,13 @@ const Rational& EngineContext::quantum(std::string_view currency) const {
     return currency == "BASE" ? base_quantum : currency == "QUOTE" ? quote_quantum : token_quantum;
 }
 bool EngineOrder::terminal() const { return filled == amount || (terminal_proven && terminal_amount == filled); }
-std::int64_t EngineOrder::remaining() const { return checked_sub(amount, filled); }
-std::int64_t EngineState::owned_base() const {
-    std::int64_t sum = 0;
+Units EngineOrder::remaining() const { return checked_sub(amount, filled); }
+Units EngineState::owned_base() const {
+    Units sum = 0;
     for (const auto& lot : lots) sum = checked_add(sum, lot.quantity);
     return sum;
 }
-std::int64_t reserved(const EngineState& state, const EngineContext& context, std::string_view currency) {
+Units reserved(const EngineState& state, const EngineContext& context, std::string_view currency) {
     Rational total;
     for (const auto& item : state.orders) if (!item.terminal()) {
         const auto found = item.reserves.find(std::string(currency));
@@ -281,11 +298,11 @@ std::int64_t reserved(const EngineState& state, const EngineContext& context, st
             total = total + base(item.remaining(), context) + unused;
         }
     }
-    return total.exact_units(context.quantum(currency));
+    return Units::exact(total, context.quantum(currency));
 }
-std::int64_t available_quote(const EngineState& state, const EngineContext& context) {
-    return std::max<std::int64_t>(0, checked_sub(checked_sub(state.quote_cash, reserved(state, context, "QUOTE")),
-                                               context.policy.quote_reserve.exact_units(context.quote_quantum)));
+Units available_quote(const EngineState& state, const EngineContext& context) {
+    return std::max<Units>(0, checked_sub(checked_sub(state.quote_cash, reserved(state, context, "QUOTE")),
+                                               Units::exact(context.policy.quote_reserve, context.quote_quantum)));
 }
 
 std::vector<Rational> floor_grid_prices(const Rational& entry, const EngineContext& context) {
@@ -324,6 +341,80 @@ std::vector<Rational> floor_grid_prices(const Rational& entry, const EngineConte
 }
 
 namespace {
+TakeProfit sweep_take_profit(const EngineState& state, const EngineContext& context) {
+    const auto& selected = *context.sweep_orders;
+    const auto owned = base(state.owned_base(), context);
+    const auto tick = sweep::units::Scale().decode(selected.rules.stride) * selected.rules.amount_tick;
+    const auto amount = fee_adjusted_sell_amount(owned, tick, context.sell_fee);
+    const auto price = sweep::orders::take_profit(selected.rules,
+        quote(state.position_principal, context) / owned, selected.policy.tp_factor);
+    if (!sweep::orders::fits(selected.rules, price, amount) || !context.market.valid(price, amount, false))
+        throw Error("confirmed inventory is not sellable at the configured TP");
+    const auto fee = context.sell_fee.estimate(price, amount);
+    const auto required = amount + (context.sell_fee.currency == "BASE" ? fee : Rational());
+    if (required > owned) throw Error("SELL fee exceeds owned base");
+    const auto fee_cost = context.sell_fee.currency == "BASE" ? Rational() : context.sell_fee.quote_cost(fee, price);
+    const auto basis = quote(state.position_cost, context) * required / owned;
+    return {price, amount, required, owned - required, price * amount - fee_cost - basis, fee, price, price};
+}
+
+// Admission is atomic in the pure transition. The writer must commit the whole
+// returned transition before any PlaceLimit is dispatched. No seed dependency.
+std::vector<Command> sweep_full_grid(EngineState& state, const EngineContext& context) {
+    const auto& selected = *context.sweep_orders;
+    if (!context.book || context.book->bid.sign() <= 0 || context.book->ask < context.book->bid ||
+        (context.book->ask - context.book->bid) / context.book->bid > context.policy.max_spread)
+        throw Error("fresh eligible book required");
+    auto candidate = state;
+    const bool seed = candidate.sweep_reseed || (candidate.round_id == 1 && candidate.lots.empty());
+    const auto anchor = !candidate.sweep_reseed && candidate.round_id > 1 && candidate.last_executed_sell_price
+        ? *candidate.last_executed_sell_price
+        : selected.rules.round(context.policy.seed_at_ask ? context.book->ask : context.book->bid, true);
+    const auto levels = sweep::orders::full_grid(selected.policy, selected.rules, anchor, seed, context.book->bid);
+    std::set<std::int64_t> held;
+    for (const auto& lot : candidate.lots) held.insert(lot.order_id);
+    for (const auto& item : candidate.orders) if (!item.terminal() && item.buy) held.insert(item.id);
+    if (held.size() + levels.size() > context.policy.max_lots)
+        throw Error("complete grid exceeds lot capacity");
+    const auto working = std::count_if(candidate.orders.begin(), candidate.orders.end(), [](const auto& item) { return !item.terminal(); });
+    // Retain a slot for the aggregate SELL, even before any base is owned.
+    if (static_cast<std::size_t>(working) + levels.size() + (active_sell(candidate) ? 0U : 1U) > context.policy.max_open_orders)
+        throw Error("complete grid exceeds order capacity");
+    std::vector<Command> commands;
+    Rational committed = quote(candidate.position_cost, context);
+    for (const auto& item : candidate.orders) if (item.buy && !item.terminal())
+        committed = committed + item.price * base(item.remaining(), context) + quote(item.acquisition_fee, context);
+    for (const auto& level : levels) {
+        if (level.price < context.policy.lower_price || level.price > context.policy.upper_price)
+            throw Error("complete grid exceeds configured price range");
+        const auto fee = context.buy_fee.estimate(level.price, level.amount);
+        const auto gross = level.price * level.amount;
+        const auto cash = gross + (context.buy_fee.currency == "QUOTE" ? fee : Rational());
+        if (!funding::admits(quote(available_quote(candidate, context), context), Rational(), cash))
+            throw Error("waiting for complete grid funding and fees");
+        if (context.buy_fee.currency == "BASE" && fee >= level.amount)
+            throw Error("BUY fee consumes its entire minimum lot");
+        const auto acquisition_fee = context.buy_fee.currency == "BASE" ? Rational() : context.buy_fee.quote_cost(fee, level.price);
+        committed = committed + gross + acquisition_fee;
+        if (committed > context.policy.max_quote_committed)
+            throw Error("waiting for complete grid allocation capacity");
+        std::map<std::string, Rational> reserves {{"QUOTE", cash}};
+        if (context.buy_fee.currency != "BASE" && context.buy_fee.currency != "QUOTE")
+            reserves.emplace(context.buy_fee.currency, fee);
+        auto item = new_order(candidate, context, true, level.level ? "ladder" : "seed",
+                              level.price, level.amount, reserves, level.level ? std::optional(level.level) : std::nullopt,
+                              acquisition_fee);
+        if (!level.level) candidate.seed_id = item.id;
+        commands.push_back({"PlaceLimit", std::move(item), 0, {}});
+    }
+    candidate.anchor = anchor; candidate.entry_reference = anchor;
+    candidate.full_grid_placed = true; candidate.sweep_reseed = false;
+    candidate.phase = candidate.lots.empty() ? "grid_pending" : "accumulating";
+    candidate.ladder_credits = 0;
+    state = std::move(candidate);
+    return commands;
+}
+
 Transition plan(EngineState state, const EngineContext& context) {
     std::vector<Command> commands;
     std::vector<std::string> notices;
@@ -383,8 +474,9 @@ Transition plan(EngineState state, const EngineContext& context) {
     const auto sell_id = active_sell(state);
     if (!state.lots.empty() && (!sell_id || state.sell_dirty)) {
         try {
-            const auto target = aggregate_take_profit(base(state.owned_base(), context), quote(state.position_cost, context),
-                                                       context.market, policy.spacing, policy.net_target, context.sell_fee);
+            const auto target = context.sweep_orders ? sweep_take_profit(state, context) :
+                aggregate_take_profit(base(state.owned_base(), context), quote(state.position_cost, context),
+                                      context.market, policy.spacing, policy.net_target, context.sell_fee);
             if (sell_id) {
                 const auto& sell = order(state, *sell_id);
                 if (target.amount != base(sell.remaining(), context) || target.price != sell.price) {
@@ -410,6 +502,13 @@ Transition plan(EngineState state, const EngineContext& context) {
     if (state.reconcile_reason || state.mode != "active") return result();
     if (!context.allow_new_exposure) { notices.push_back("risk blocks new exposure"); return result(); }
     if (state.phase == "sell_replacing") return result();
+    if (context.sweep_orders) {
+        if (!state.full_grid_placed) {
+            try { append(commands, sweep_full_grid(state, context)); }
+            catch (const Error& error) { notices.push_back(error.what()); }
+        }
+        return result();
+    }
     if (context.ladder_policy == "ladder_infinite") {
         if (!state.full_grid_placed) {
             // Plan on a private copy. No order/reservation escapes on any failure.
@@ -585,95 +684,153 @@ Transition place_exit(EngineState state, const EngineContext& context, const Rat
 namespace {
 const char* boolean(bool condition) { return condition ? "true" : "false"; }
 std::string decimal_json(const Rational& number) { return json_quote(number.str()); }
-std::string optional_text(const std::optional<std::string>& text) { return text ? json_quote(*text) : "null"; }
-std::string scope_json(const Scope& scope) {
-    return "{\"venue\":" + json_quote(scope.venue) + ",\"account\":" + json_quote(scope.account) +
-           ",\"symbol\":" + json_quote(scope.symbol) + ",\"allocation\":" + json_quote(scope.allocation) +
-           ",\"strategy\":" + json_quote(scope.strategy) + ",\"cycle\":" + json_quote(scope.cycle) + '}';
+// The legacy text sink and native JSON object use the same field builders.
+// Text traces retain their original bytes without constructing a JSON tree.
+class StateText {
+public:
+    StateText(std::nullptr_t) : bytes_("null") {}
+    StateText(bool number) : bytes_(boolean(number)) {}
+    StateText(std::string_view text) : bytes_(json_quote(text)) {}
+    StateText(const std::string& text) : StateText(std::string_view(text)) {}
+    StateText(const char* text) : StateText(std::string_view(text)) {}
+    template<class Number> requires (std::is_integral_v<Number> && !std::is_same_v<Number,bool>)
+    StateText(Number number) : bytes_(std::to_string(number)) {}
+    static StateText object() { return StateText('{','}'); }
+    static StateText array() { return StateText('[',']'); }
+    template<class Value> void emplace(std::string_view key, Value&& item) {
+        // Keys are fixed schema identifiers below; only values contain input.
+        separator(); bytes_ += '"'; bytes_.append(key); bytes_ += "\":";
+        append(StateText(std::forward<Value>(item)));
+    }
+    void push_back(StateText item) { separator(); append(item); }
+    std::string finish() && {
+        if (closing_) bytes_ += closing_;
+        return std::move(bytes_);
+    }
+private:
+    std::string bytes_;
+    char closing_ = 0;
+    bool comma_ = false;
+    StateText(char opening, char closing) : bytes_(1,opening), closing_(closing) {}
+    void separator() { if (comma_) bytes_ += ','; comma_ = true; }
+    void append(const StateText& item) {
+        bytes_ += item.bytes_;
+        if (item.closing_) bytes_ += item.closing_;
+    }
+};
+template<class J> J integer_value(std::int64_t number) {
+    // Match the integer kind produced by parsing the previous text form, since
+    // the raw binary codec deliberately distinguishes signed and unsigned tags.
+    return number >= 0 ? J(static_cast<std::uint64_t>(number)) : J(number);
 }
-std::string fee_json(const Fee& fee) {
-    return "{\"currency\":" + json_quote(fee.currency) + ",\"rate\":" + decimal_json(fee.rate) +
-           ",\"increment\":" + decimal_json(fee.increment) + ",\"quote_per_token\":" +
-           (fee.quote_per_token ? decimal_json(*fee.quote_per_token) : "null") +
-           ",\"max_settlements\":" + std::to_string(fee.max_settlements) + '}';
+template<class J> J scope_value(const Scope& scope) {
+    auto result = J::object();
+    result.emplace("venue",scope.venue); result.emplace("account",scope.account);
+    result.emplace("symbol",scope.symbol); result.emplace("allocation",scope.allocation);
+    result.emplace("strategy",scope.strategy); result.emplace("cycle",scope.cycle);
+    return result;
 }
-std::string money_json(const std::map<std::string, std::int64_t>& amounts, const EngineContext& context) {
-    std::string result = "[";
-    bool comma = false;
+template<class J> J fee_value(const Fee& fee) {
+    auto result = J::object();
+    result.emplace("currency",fee.currency); result.emplace("rate",fee.rate.str());
+    result.emplace("increment",fee.increment.str());
+    result.emplace("quote_per_token",fee.quote_per_token ? J(fee.quote_per_token->str()) : J(nullptr));
+    result.emplace("max_settlements",fee.max_settlements);
+    return result;
+}
+template<class J> J money_value(const std::map<std::string, Units>& amounts, const EngineContext& context) {
+    auto result = J::array();
     for (const auto& [currency, units] : amounts) {
-        if (comma) result += ',';
-        result += "{\"currency\":" + json_quote(currency) + ",\"amount\":" +
-                  decimal_json(value(units, context.quantum(currency))) + '}';
-        comma = true;
+        auto item = J::object(); item.emplace("currency",currency);
+        item.emplace("amount",value(units,context.quantum(currency)).str());
+        result.push_back(std::move(item));
     }
-    return result + ']';
+    return result;
 }
-std::string order_json(const EngineOrder& item, const EngineContext& context) {
-    std::ostringstream out;
-    out << "{\"id\":" << item.id << ",\"round_id\":" << item.round_id << ",\"side\":" << json_quote(item.buy ? "buy" : "sell")
-        << ",\"role\":" << json_quote(item.role) << ",\"price\":" << decimal_json(item.price)
-        << ",\"amount\":" << decimal_json(base(item.amount, context)) << ",\"config_revision\":" << item.config_revision
-        << ",\"market_generation\":" << item.generation << ",\"reserves\":" << money_json(item.reserves, context)
-        << ",\"principal_currency\":" << json_quote(item.buy ? "QUOTE" : "BASE") << ",\"fee_rule\":" << fee_json(item.fee_rule)
-        << ",\"acquisition_fee\":" << decimal_json(quote(item.acquisition_fee, context))
-        << ",\"level\":" << (item.level ? std::to_string(*item.level) : "null")
-        << ",\"filled\":" << decimal_json(base(item.filled, context)) << ",\"gross_cost\":" << decimal_json(quote(item.gross_cost, context))
-        << ",\"acknowledged\":" << boolean(item.acknowledged) << ",\"unknown\":" << boolean(item.unknown)
-        << ",\"cancel_requested\":" << boolean(item.cancel_requested) << ",\"terminal_amount\":"
-        << (item.terminal_amount ? decimal_json(base(*item.terminal_amount, context)) : "null")
-        << ",\"terminal_proven\":" << boolean(item.terminal_proven) << '}';
-    return out.str();
+template<class J> J order_value(const EngineOrder& item, const EngineContext& context) {
+    auto result = J::object();
+    result.emplace("id",integer_value<J>(item.id)); result.emplace("round_id",integer_value<J>(item.round_id));
+    result.emplace("side",item.buy ? "buy" : "sell"); result.emplace("role",item.role);
+    result.emplace("price",item.price.str()); result.emplace("amount",base(item.amount,context).str());
+    result.emplace("config_revision",integer_value<J>(item.config_revision));
+    result.emplace("market_generation",integer_value<J>(item.generation));
+    result.emplace("reserves",money_value<J>(item.reserves,context));
+    result.emplace("principal_currency",item.buy ? "QUOTE" : "BASE"); result.emplace("fee_rule",fee_value<J>(item.fee_rule));
+    result.emplace("acquisition_fee",quote(item.acquisition_fee,context).str());
+    result.emplace("level",item.level ? J(*item.level) : J(nullptr));
+    result.emplace("filled",base(item.filled,context).str()); result.emplace("gross_cost",quote(item.gross_cost,context).str());
+    result.emplace("acknowledged",item.acknowledged); result.emplace("unknown",item.unknown);
+    result.emplace("cancel_requested",item.cancel_requested);
+    result.emplace("terminal_amount",item.terminal_amount ? J(base(*item.terminal_amount,context).str()) : J(nullptr));
+    result.emplace("terminal_proven",item.terminal_proven);
+    return result;
 }
-std::string fill_json(const FillEvent& fill) {
-    std::ostringstream out;
-    out << "{\"scope\":" << scope_json(fill.scope) << ",\"trade_id\":" << json_quote(fill.trade_id)
-        << ",\"order_id\":" << fill.order_id << ",\"amount\":" << decimal_json(fill.amount)
-        << ",\"price\":" << decimal_json(fill.price) << ",\"fees\":";
-    if (!fill.fees) out << "null";
-    else {
-        out << '[';
-        bool comma = false;
+template<class J> J fill_value(const FillEvent& fill) {
+    J fees = nullptr;
+    if (fill.fees) {
+        fees = J::array();
         for (const auto& fee : *fill.fees) {
-            if (comma) out << ',';
-            out << "{\"currency\":" << json_quote(fee.currency) << ",\"amount\":" << decimal_json(fee.amount)
-                << ",\"quote_value\":" << (fee.quote_value ? decimal_json(*fee.quote_value) : "null") << '}';
-            comma = true;
+            auto item = J::object(); item.emplace("currency",fee.currency); item.emplace("amount",fee.amount.str());
+            item.emplace("quote_value",fee.quote_value ? J(fee.quote_value->str()) : J(nullptr));
+            fees.push_back(std::move(item));
         }
-        out << ']';
     }
-    out << '}'; return out.str();
+    auto result = J::object();
+    result.emplace("scope",scope_value<J>(fill.scope)); result.emplace("trade_id",fill.trade_id);
+    result.emplace("order_id",integer_value<J>(fill.order_id)); result.emplace("amount",fill.amount.str());
+    result.emplace("price",fill.price.str()); result.emplace("fees",std::move(fees));
+    return result;
+}
+template<class J> J state_value(const EngineState& state, const EngineContext& context) {
+    auto orders = J::array(), fills = J::array(), lots = J::array();
+    for (const auto& item : state.orders) orders.push_back(order_value<J>(item,context));
+    for (const auto& fill : state.fills) fills.push_back(fill_value<J>(fill));
+    for (const auto& lot : state.lots) {
+        auto item = J::object(); item.emplace("order_id",integer_value<J>(lot.order_id));
+        item.emplace("quantity",base(lot.quantity,context).str()); item.emplace("execution_price",lot.execution_price.str());
+        lots.push_back(std::move(item));
+    }
+    auto result = J::object();
+    result.emplace("scope",scope_value<J>(state.scope)); result.emplace("quote_cash",quote(state.quote_cash,context).str());
+    result.emplace("fee_balances",money_value<J>(state.fee_balances,context));
+    result.emplace("config_revision",integer_value<J>(state.config_revision));
+    result.emplace("market_generation",integer_value<J>(state.generation)); result.emplace("phase",state.phase);
+    result.emplace("mode",state.mode); result.emplace("control_revision",integer_value<J>(state.control_revision));
+    result.emplace("round_id",integer_value<J>(state.round_id)); result.emplace("next_id",integer_value<J>(state.next_id));
+    result.emplace("next_level",state.next_level); result.emplace("ladder_credits",state.ladder_credits);
+    result.emplace("anchor",state.anchor ? J(state.anchor->str()) : J(nullptr));
+    result.emplace("seed_id",state.seed_id ? integer_value<J>(*state.seed_id) : J(nullptr));
+    result.emplace("orders",std::move(orders)); result.emplace("fills",std::move(fills)); result.emplace("lots",std::move(lots));
+    result.emplace("position_cost",quote(state.position_cost,context).str());
+    result.emplace("realized_pnl",quote(state.realized_pnl,context).str());
+    result.emplace("reconcile_reason",state.reconcile_reason ? J(*state.reconcile_reason) : J(nullptr));
+    result.emplace("reconcile_revision",integer_value<J>(state.reconcile_revision));
+    result.emplace("sell_dirty",state.sell_dirty); result.emplace("replacements",state.replacements);
+    if (context.policy.log_percent_grid) {
+        result.emplace("entry_reference",state.entry_reference ? J(state.entry_reference->str()) : J(nullptr));
+        result.emplace("full_grid_placed",state.full_grid_placed);
+    }
+    if (context.sweep_orders) {
+        result.emplace("position_principal",quote(state.position_principal,context).str());
+        result.emplace("sweep_full_grid_placed",state.full_grid_placed);
+    }
+    if (state.sweep_reseed) result.emplace("sweep_reseed",true);
+    return result;
+}
+std::string scope_json(const Scope& scope) { return scope_value<StateText>(scope).finish(); }
+std::string order_json(const EngineOrder& item, const EngineContext& context) {
+    return order_value<StateText>(item,context).finish();
 }
 std::string state_json(const EngineState& state, const EngineContext& context) {
-    std::ostringstream out;
-    out << "{\"scope\":" << scope_json(state.scope) << ",\"quote_cash\":" << decimal_json(quote(state.quote_cash, context))
-        << ",\"fee_balances\":" << money_json(state.fee_balances, context) << ",\"config_revision\":" << state.config_revision
-        << ",\"market_generation\":" << state.generation << ",\"phase\":" << json_quote(state.phase)
-        << ",\"mode\":" << json_quote(state.mode) << ",\"control_revision\":" << state.control_revision
-        << ",\"round_id\":" << state.round_id << ",\"next_id\":" << state.next_id << ",\"next_level\":" << state.next_level
-        << ",\"ladder_credits\":" << state.ladder_credits << ",\"anchor\":" << (state.anchor ? decimal_json(*state.anchor) : "null")
-        << ",\"seed_id\":" << (state.seed_id ? std::to_string(*state.seed_id) : "null") << ",\"orders\":[";
-    bool comma = false;
-    for (const auto& item : state.orders) { if (comma) out << ','; out << order_json(item, context); comma = true; }
-    out << "],\"fills\":["; comma = false;
-    for (const auto& fill : state.fills) { if (comma) out << ','; out << fill_json(fill); comma = true; }
-    out << "],\"lots\":["; comma = false;
-    for (const auto& lot : state.lots) {
-        if (comma) out << ',';
-        out << "{\"order_id\":" << lot.order_id << ",\"quantity\":" << decimal_json(base(lot.quantity, context))
-            << ",\"execution_price\":" << decimal_json(lot.execution_price) << '}';
-        comma = true;
-    }
-    out << "],\"position_cost\":" << decimal_json(quote(state.position_cost, context))
-        << ",\"realized_pnl\":" << decimal_json(quote(state.realized_pnl, context))
-        << ",\"reconcile_reason\":" << optional_text(state.reconcile_reason) << ",\"reconcile_revision\":" << state.reconcile_revision
-        << ",\"sell_dirty\":" << boolean(state.sell_dirty) << ",\"replacements\":" << state.replacements;
-    if (context.policy.log_percent_grid)
-        out << ",\"entry_reference\":" << (state.entry_reference ? decimal_json(*state.entry_reference) : "null")
-            << ",\"full_grid_placed\":" << boolean(state.full_grid_placed);
-    out << '}';
-    return out.str();
+    return state_value<StateText>(state,context).finish();
 }
 } // namespace
+nlohmann::json engine_state_value(const EngineState& state, const EngineContext& context) {
+    return state_value<nlohmann::json>(state,context);
+}
+std::string engine_state_json(const EngineState& state, const EngineContext& context) {
+    return state_json(state, context);
+}
 std::string observation_json(const EngineState& state, const EngineContext& context) {
     std::ostringstream out;
     out << "{\"state\":" << state_json(state, context) << ",\"owned_base\":" << decimal_json(base(state.owned_base(), context))

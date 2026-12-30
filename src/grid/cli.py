@@ -23,6 +23,14 @@ class _ArgumentParser(argparse.ArgumentParser):
 def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch diagnostics or the separately scoped mock operator command tree."""
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == "live":
+        from grid.live.__main__ import main as live_main
+
+        return live_main(arguments[1:])
+    if arguments and arguments[0] == "native":
+        from grid.native.__main__ import main as native_main
+
+        return native_main(arguments[1:])
     if arguments and arguments[0] == "operator":
         from grid.operations.console import main as operator_main
 
@@ -37,6 +45,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _ArgumentParser(prog="gridctl", description="GRID I8 offline diagnostics")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("operator", help="local mock status and audited controls")
+    commands.add_parser("native", help="C++ binary owner and bounded public CCXT collection")
+    commands.add_parser("live", help="Python strategy and binary owner (exchange orders disabled)")
     commands.add_parser(
         "backtest", help="bounded offline OHLC replay from a reviewed research bundle"
     )

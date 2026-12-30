@@ -1,0 +1,113 @@
+{
+  "schema": "grid-asset-identity-v1",
+  "events": [
+    {
+      "venue": "gate",
+      "ticker": "ROCK",
+      "at_ms": 1732867200000,
+      "asset_id": "ROCK:zenrock",
+      "project": "Zenrock",
+      "url": "https://www.gate.com/announcements/article/41069/gate.io-startup-initial-free-offering-zenrock-rock-and-announcement-of-free-distribution-rules-free-of-charge",
+      "note": "Gate trading opened at the first recorded minute. HTX lists ROCK DAO."
+    },
+    {
+      "venue": "gate",
+      "ticker": "HOLD",
+      "at_ms": 1734354000000,
+      "asset_id": "HOLD:holdcoin",
+      "project": "HoldCoin",
+      "url": "https://www.gate.com/zh/announcements/article/41513",
+      "note": "Gate trading opened at the first recorded minute. KuCoin lists Holdstation."
+    },
+    {
+      "venue": "gate",
+      "ticker": "EDGE",
+      "at_ms": 1743602400000,
+      "asset_id": "EDGE:definitive",
+      "project": "Definitive",
+      "url": "https://www.gate.com/pt-br/announcements/article/44201",
+      "note": "Gate trading opened at the first recorded minute. HTX, KuCoin and OKX list edgeX."
+    },
+    {
+      "venue": "htx",
+      "ticker": "FUN",
+      "at_ms": 1751551440000,
+      "asset_id": "FUN:funtoken",
+      "project": "FUNToken",
+      "url": "https://www.coincarp.com/exchange/announcement/huobipro-75005139519903/",
+      "note": "First recorded minute after the 2025-06-25 HTX announcement archived by CoinCarp. HTX identifies the ERC20 contract 0x419d0d8bdd9af5e606ae2232ed285aff190e711b. Gate and KuCoin list Sport.Fun."
+    },
+    {
+      "venue": "gate",
+      "ticker": "AIR",
+      "at_ms": 1762254000000,
+      "asset_id": "AIR:airian",
+      "project": "AIRian",
+      "url": "https://www.gate.com/zh/announcements/article/47970",
+      "note": "Gate trading opened at the first recorded minute. KuCoin lists AI Router Protocol."
+    },
+    {
+      "venue": "gate",
+      "ticker": "ELON",
+      "at_ms": 1770044400000,
+      "asset_id": "ELON:echelon",
+      "project": "Echelon",
+      "url": "https://www.gate.com/es/announcements/article/49643",
+      "note": "Gate trading opened at the first recorded minute. Dogelon Mars retains the default ticker group."
+    },
+    {
+      "venue": "bingx",
+      "ticker": "EDGE",
+      "at_ms": 1772701200000,
+      "asset_id": "EDGE:definitive",
+      "project": "Definitive",
+      "url": "https://bingx.com/ru-ru/support/articles/15366462348559",
+      "note": "First recorded minute after the announced opening. Gate and BingX list the same project."
+    },
+    {
+      "venue": "gate",
+      "ticker": "UP",
+      "at_ms": 1775890800000,
+      "asset_id": "UP:unitas",
+      "project": "Unitas",
+      "url": "https://www.gate.com/es/announcements/article/50650",
+      "note": "Gate resumed trading under UP after renaming UNITAS. The first recorded minute matches the announcement. HTX and KuCoin list Superform."
+    },
+    {
+      "venue": "okx",
+      "ticker": "XTER",
+      "at_ms": 1785494100000,
+      "asset_id": "XTER:teradyne",
+      "project": "Teradyne, Inc.",
+      "url": "https://www.okx.com/en-us/buy-xter",
+      "note": "First recorded minute after the OKX spot instrument listTime 1785313800000. The OKX instrument page identifies the stock. Gate and HTX list Xterio."
+    },
+    {
+      "venue": "bingx",
+      "ticker": "CATE",
+      "at_ms": 1785751200000,
+      "asset_id": "CATE:catememe",
+      "project": "Catecoin (Solana)",
+      "url": "https://bingx.com/en/support/articles/17074906608911",
+      "note": "BingX opened trading in the Solana meme token described as Dogecoin's sister at the first recorded minute. The older Gate CateCoin was still trading under CATE."
+    },
+    {
+      "venue": "gate",
+      "ticker": "CATECOIN",
+      "at_ms": 1787738400000,
+      "asset_id": "CATE",
+      "project": "CateCoin",
+      "url": "https://www.gate.com/announcements/article/101348",
+      "note": "The former Gate CATE continues as CATECOIN. Its first recorded minute is during the suspension of the old listing. Retain the old ownership key without moving balances or orders."
+    },
+    {
+      "venue": "gate",
+      "ticker": "CATE",
+      "at_ms": 1788094800000,
+      "asset_id": "CATE:catememe",
+      "project": "Catecoin (Solana)",
+      "url": "https://www.gate.com/announcements/article/101427",
+      "note": "Gate listed cate.meme, Solana mint Ai66LHZG9MCzg1WKdawwqduVAXpNDUuV8M3uyq5ppump, at the existing ticker reset. The former token was renamed to CATECOIN under https://www.gate.com/announcements/article/101348."
+    }
+  ]
+}

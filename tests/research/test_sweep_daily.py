@@ -114,7 +114,7 @@ def test_daily_batch_replay(tmp_path: Path, order: str) -> None:
 
 def test_daily_index_checks_every_day_and_fails_closed(tmp_path: Path) -> None:
     from scripts.research_daily import publish
-    from scripts.results_accounting import METRICS
+    from scripts.results_accounting import METRICS, RP_30D_FIELDS
     from scripts.results_daily import read_days
 
     binary = os.getenv("GRID_SWEEP_TEST_BINARY")
@@ -149,6 +149,11 @@ def test_daily_index_checks_every_day_and_fails_closed(tmp_path: Path) -> None:
         meta, bars = entry
         assert len(bars) == 68
         assert meta["start_ms"] == START
+        assert all(meta[k] == obs[k] for k in RP_30D_FIELDS if k in obs)
+        if "committed_mean" in obs:
+            changed = dict(stats, committed_mean=str(Fraction(obs["committed_mean"]) + 1))
+            with pytest.raises(ValueError, match="показатели капитала"):
+                read_days(root, token, source_sha, fills, name, changed)
         assert [r[0] for r in bars] == [START + i * DAY for i in range(len(bars))]
         for key, edges in zip(METRICS, bars[-1][1], strict=True):
             assert Fraction(edges[3]) == Fraction(obs["rp_total" if key == "rp" else key])
@@ -157,6 +162,15 @@ def test_daily_index_checks_every_day_and_fails_closed(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="другому"):
             read_days(root, token, source_sha, "wrong", name, stats)
     pointer = (root / "current.json").read_bytes()
+    total = frame["balances"]["total"]
+    if "committed_mean" in total:
+        for field in ("committed_max", "rp_30d_over_committed_mean_pct"):
+            original = total[field]
+            total[field] = "-123456"
+            with pytest.raises(ValueError, match="committed capital"):
+                store()
+            total[field] = original
+            assert (root / "current.json").read_bytes() == pointer
     raw.write_bytes(raw.read_bytes()[:-1])
     with pytest.raises(ValueError):
         store()
@@ -468,6 +482,7 @@ def test_memory_retry_resumes_native_daily_prefix(
     monkeypatch.setattr(runner, "engine_run", simulate_limit)
     result = daily.run_packet(engine, plan, job, daily.ReplayMemory(), threading.Event())
     assert calls == [False, True]
+    assert runner.read_json(job / "engine/plan.json")["stop_after_blocks"] == 2
     assert result["summary"]["configurations"] == control["summary"]["configurations"]
     assert runner.sha256(job / "engine/series.bin") == runner.sha256(
         reference / "engine/series.bin"

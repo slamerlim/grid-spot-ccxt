@@ -93,15 +93,17 @@ def test_gap_fills_preposted_orders_only(
     assert [F(e["price"]) for e in log] == [100, *orders]
     assert {e["timestamp_ms"] for e in log[1:]} == {START + 122_000}
     assert all(F(e["fee"]) == F(e["cost"]) / 500 for e in log)
-    assert F(row["balances"]["total"]["quote_used"]) == 0
+    # 43.04 is the first eligible level below 45. Its reservation is immediate,
+    # but this replacement cannot fill at the observation that created it.
+    assert F(row["balances"]["total"]["quote_used"]) == F("43.04")
     assert F(row["total"]["spent"]) == 100 + sum(orders)
     seed, crossing = phases(full)
     assert len(crossing["audit"]) == width
     if width > 1:
         assert seed["audit"][0][8:] == ["0", 0]
     for i, audit in enumerate(crossing["audit"]):
-        assert audit[0] == "grid" and audit[6] == START + MINUTE
-        assert F(audit[7]) == 99 and F(audit[1]) == 45
+        assert audit[0] == "grid" and audit[6] == START
+        assert F(audit[7]) == 100 and F(audit[1]) == 45
         if width > 1:
             assert (F(audit[8]), audit[9]) == (sum(orders[i:]), width - i)
         else:
@@ -125,9 +127,9 @@ def test_refill_retains_order_age_and_exact_resume(
     crossing = phases(full)[2]
     assert crossing["at"] == START + 182_000
     assert [(a[6] - START, F(a[7])) for a in crossing["audit"]] == [
-        (MINUTE, F(99)),
-        (MINUTE, F(99)),
-        (3 * MINUTE, F(88)),
+        (0, F(100)),
+        (0, F(100)),
+        (2 * MINUTE, F(89)),
     ]
     assert [F(a[8]) for a in crossing["audit"]] == [sum(LEVELS[i:]) for i in (1, 2, 3)]
     partial = tmp_path / "partial"
@@ -186,17 +188,17 @@ def test_ladder_expires_before_first_quote_after_gap(
     assert F(row["total"]["spent"]) == 100
 
 
-def test_already_crossed_head_skipped_and_lower_bound_respected(
+def test_prefunded_head_fills_and_lower_bound_is_respected(
     tmp_path: Path, request: pytest.FixtureRequest
 ) -> None:
-    # 90 cannot be posted against 85. The next eligible levels are 81 and 72.90.
+    # 90 was already posted at the seed. At 85, two funded levels remain above the floor.
     plan = ladder(tmp_path, 3, [(100,) * 4, (85, 85, 50, 50)])
     plan["configurations"][0]["grid_depth_pct"] = "30"
     full = tmp_path / "complete"
     runner.engine_run(request.getfixturevalue("fixture_binary"), plan, full)
-    assert [F(e["price"]) for e in fills(full)] == [100, 81, F("72.90")]
-    head, tail = phases(full)[1]["audit"]
-    assert head[6] == tail[6] == START + MINUTE
+    assert [F(e["price"]) for e in fills(full)] == [100, 90, 81, F("72.90")]
+    head, tail = phases(full)[2]["audit"]
+    assert head[6] == tail[6] == START
     assert (F(head[8]), head[9]) == (F("153.90"), 2)
     assert (F(tail[8]), tail[9]) == (F("72.90"), 1)
 
@@ -224,7 +226,9 @@ def test_rank_departure_retains_only_one_fill(
     row = runner.engine_run(binary, plan, full)["summary"]["configurations"][0]
     assert [F(e["price"]) for e in fills(full) if e["source_id"] == old["id"]] == [100, 90]
     assert row["rank_counts"]["retained_buy_fills"] == 1
-    assert F(row["balances"]["total"]["quote_used"]) == 0
+    # The replacement pair B now reserves its own three levels at entry.
+    assert [F(e["price"]) for e in fills(full) if e["source_id"] == new["id"]] == [100]
+    assert F(row["balances"]["total"]["quote_used"]) == sum(LEVELS[:3])
 
 
 @pytest.mark.parametrize(

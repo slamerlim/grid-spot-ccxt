@@ -18,20 +18,18 @@ def test_free_balance_sends_only_verified_interval_maximum(
     chart = view.period_chart(
         bars, "base_cost_free", Fraction(20), units, 60_000, 3 * interval, interval
     )
-    spec = chart.to_dict()
-    bar = spec["layer"][0]
-    assert bar["mark"]["type"] == "bar"
-    assert spec["title"] == f"base_cost_free · максимум за {label}"
-    assert bar["encoding"]["y"]["field"] == "H"
-    assert [t["field"] for t in bar["encoding"]["tooltip"]] == ["utc", "H"]
-    (records,) = spec["datasets"].values()
-    assert [p["H"] for p in records] == [expected, 0]
-    assert all(set(p) == {"start", "end", "middle", "segment", "utc", "H", "turn"} for p in records)
-    assert [r["turn"] for r in records] == [2, -2]
-    assert records[0]["utc"].startswith("1970-01-01 00:01")
+    (bar,) = chart.data
+    assert bar.type == "bar"
+    assert chart.layout.title.text == f"base_cost_free · максимум за {label}"
+    assert bar.name == "Максимум"
+    assert bar.y == (expected, 0)
+    assert bar.width == (interval - 60_000, interval)
+    assert bar.customdata[0].startswith("1970-01-01 00:01")
+    assert bar.customdata[0].endswith(f"▲ {expected}")
+    assert bar.customdata[1].endswith("▼ 0")
 
 
-def test_monthly_free_peak_uses_intramonth_high_and_all_other_lines_use_their_own_close() -> None:
+def test_monthly_free_peak_and_all_four_values_of_other_monthly_series() -> None:
     day = 86_400_000
     # January closes at zero. There are no February observations; March is a partial month.
     bars = [
@@ -40,15 +38,13 @@ def test_monthly_free_peak_uses_intramonth_high_and_all_other_lines_use_their_ow
         (60 * day, 3, 4, 1, 3),
     ]
 
-    def chart(key: str) -> dict[str, Any]:
-        return view.period_chart(bars, key, Fraction(20), "pct", 0, 61 * day, None).to_dict()
+    def chart(key: str) -> Any:
+        return view.period_chart(bars, key, Fraction(20), "pct", 0, 61 * day, None)
 
     peaks = chart("base_cost_free")
-    (peak_rows,) = peaks["datasets"].values()
-    assert [p["H"] for p in peak_rows] == [37.5, 20]
-    assert all(
-        set(p) == {"start", "end", "middle", "segment", "utc", "H", "turn"} for p in peak_rows
-    )
+    assert peaks.data[0].y == (37.5, 20)
+    assert peaks.data[0].width == (31 * day, 2 * day)
+    assert all(t.y == (37.5, 20) for t in peaks.data)
     for key in (
         "quote_total",
         "quote_free",
@@ -57,10 +53,10 @@ def test_monthly_free_peak_uses_intramonth_high_and_all_other_lines_use_their_ow
         "base_cost_total",
         "spent",
     ):
-        spec = chart(key)
-        (records,) = spec["datasets"].values()
-        assert [(r["utc"], r["C"]) for r in records] == [("1970-01", 0), ("1970-03", 15)]
-        assert records[0]["segment"] != records[1]["segment"]
-        assert view.MONEY[key] == spec["title"]
-        (zoom,) = (p for p in spec["params"] if p.get("bind") == "scales")
-        assert zoom["select"] == {"type": "interval", "encodings": ["x"]}
+        graph = chart(key)
+        line = graph.data[0]
+        assert line.y == (0, 37.5, 0, 0, None, 15, 20, 5, 15)
+        assert line.x[4] is None and line.connectgaps is False
+        assert line.x[0].startswith("1970-01") and line.x[5].startswith("1970-03")
+        assert view.MONEY[key] == graph.layout.title.text
+        assert graph.layout.dragmode == "zoom"

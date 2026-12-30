@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
+import ssl
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from importlib import metadata
@@ -23,6 +25,8 @@ import aiohttp
 import ccxt.pro as ccxt  # type: ignore[import-untyped]
 
 from grid.config import VENUE_IDS
+from grid.domain.numbers import exact
+from grid.exchange import public_routes
 from grid.exchange.adapter import ReadLimits
 from grid.exchange.models import Failure, ReadError, mapping, money
 
@@ -161,37 +165,113 @@ class PublicWire(Protocol):
 
 
 class HTTPWire:
-    """One lazy HTTP session. Decode only after bounding the decompressed body."""
+    """Disposable, venue-routed public GETs. No connection survives a request."""
 
-    def __init__(self) -> None:
-        self._session: aiohttp.ClientSession | None = None
+    def __init__(self, proxies: tuple[str, ...] = ()) -> None:
+        self.proxies = proxies
+        self.closed = False
+        self.attempts = self.direct = self.disconnected = 0
 
-    async def get(self, url: str, limits: ReadLimits) -> WireReply:
-        if self._session is None:
-            self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(limit=1, limit_per_host=1),
+    async def get(
+        self,
+        url: str,
+        limits: ReadLimits,
+        *,
+        before_direct: Callable[[], Awaitable[None]] | None = None,
+    ) -> WireReply:
+        parsed = urlsplit(url)
+        if (
+            self.closed
+            or parsed.scheme != "https"
+            or parsed.netloc
+            not in {endpoint.host for pair in ENDPOINTS.values() for endpoint in pair}
+            or parsed.fragment
+            or len(url) > 2048
+            or any(
+                re.search("key|sign|secret|credential|password|token|auth", name, re.I)
+                for name, _ in parse_qsl(parsed.query, keep_blank_values=True)
+            )
+        ):
+            raise ReadError(Failure.POLICY)
+        # A metered owner already charged the first attempt. Standalone reads
+        # (e.g. catalogue snapshots) charge the physical attempts on this wire.
+        if before_direct is None and self.attempts >= limits.requests:
+            raise ReadError(Failure.BUDGET)
+        route = public_routes.first_route(parsed.netloc, self.proxies)
+        async with asyncio.timeout(limits.timeout_ms / 1000):
+            try:
+                return await self._get(url, limits, route)
+            except (aiohttp.ClientSSLError, ssl.SSLError, aiohttp.ServerFingerprintMismatch):
+                raise ReadError(Failure.POLICY) from None
+            except aiohttp.ClientHttpProxyError as error:
+                if error.status not in (502, 503, 504):
+                    raise ReadError(Failure.POLICY) from None
+            except public_routes.ROUTE_ERRORS:
+                pass
+            # A response from a venue (including a refusal) never triggers bypass.
+            # The observed-hour journal requires one durable claim per attempt.
+            if route is None or limits.observed_hour:
+                raise ReadError(Failure.UNAVAILABLE) from None
+            if before_direct is not None:
+                await before_direct()
+            elif self.attempts >= limits.requests:
+                raise ReadError(Failure.BUDGET)
+            if self.closed:
+                raise ReadError(Failure.CLOSED)
+            return await self._get(url, limits, None)
+
+    async def _get(self, url: str, limits: ReadLimits, route: str | None) -> WireReply:
+        connector, proxy = public_routes.connector(route)
+        session = None
+        received = False
+        self.attempts += 1
+        self.direct += int(route is None)
+        try:
+            session = aiohttp.ClientSession(
+                connector=connector,
                 trust_env=False,
                 cookie_jar=aiohttp.DummyCookieJar(),
+                headers={"Connection": "close"},
             )
-        timeout = aiohttp.ClientTimeout(total=limits.timeout_ms / 1000)
-        async with self._session.get(url, timeout=timeout, allow_redirects=False) as response:
-            chunks = bytearray()
-            async for chunk in response.content.iter_chunked(16 * 1024):
-                if len(chunks) + len(chunk) > limits.response_bytes:
-                    raise ReadError(Failure.BUDGET)
-                chunks.extend(chunk)
-            return WireReply(
-                response.status,
-                bytes(chunks),
-                retry_after(response.headers.get("Retry-After"), time.time())
-                if response.status in {418, 429}
-                else None,
+            # Only the metered route logic may repeat a disconnected GET.
+            session._retry_connection = False
+            timeout = aiohttp.ClientTimeout(
+                total=limits.timeout_ms / 1000,
+                connect=min(3, limits.timeout_ms / 2000) if route else None,
             )
+            async with session.get(
+                url, timeout=timeout, proxy=proxy, ssl=True, allow_redirects=False
+            ) as response:
+                received = True
+                chunks = bytearray()
+                async for chunk in response.content.iter_chunked(16 * 1024):
+                    if len(chunks) + len(chunk) > limits.response_bytes:
+                        raise ReadError(Failure.BUDGET)
+                    chunks.extend(chunk)
+                return WireReply(
+                    response.status,
+                    bytes(chunks),
+                    retry_after(response.headers.get("Retry-After"), time.time())
+                    if response.status in {418, 429}
+                    else None,
+                )
+        except public_routes.ROUTE_ERRORS:
+            if received or route is None:
+                raise ReadError(Failure.UNAVAILABLE) from None
+            raise
+        finally:
+            try:
+                if session is not None:
+                    await session.close()
+            finally:
+                if not connector.closed:
+                    await connector.close()
+                if not connector.closed or (session is not None and not session.closed):
+                    raise ReadError(Failure.POLICY)
+                self.disconnected += 1
 
     async def close(self) -> None:
-        if self._session is not None:
-            await self._session.close()
-            self._session = None
+        self.closed = True
 
 
 def classify(error: Exception) -> Failure:
@@ -253,6 +333,108 @@ class RequestEvidence:
     outcome: str
 
 
+def configure_exact_book_numbers(client: Any) -> None:
+    """Pinned base-parser correction shared by both public CCXT boundaries."""
+    client.number = str
+
+    def exact_bid_ask(
+        bidask: Any, priceKey: Any = 0, amountKey: Any = 1, countOrIdKey: Any = 2
+    ) -> list[object]:
+        level: list[object] = [
+            money(bidask[priceKey], positive=True),
+            money(bidask[amountKey], positive=True),
+        ]
+        count = client.safe_integer(bidask, countOrIdKey)
+        if count is not None:
+            level.append(count)
+        return level
+
+    client.parse_order_book_bid_ask = exact_bid_ask
+
+
+def configure_exact_ws_book_numbers(client: Any) -> None:
+    """Pinned public WS callbacks only. Keep CCXT's REST and candle parsers intact."""
+    venue = client.id
+    if venue in ("htx", "bitfinex"):
+        # The SDK's WS JSON loader turns unquoted decimals into floats before
+        # number=str can act. Preserve the wire lexemes after decompression.
+        get_socket = client.client
+
+        def public_socket(url: str) -> Any:
+            cached = url in (client.clients or {})
+            socket = get_socket(url)
+            if not cached:
+                original = socket.handle_text_or_binary_message
+
+                def receive(data: str | bytes) -> None:
+                    raw = data.encode() if isinstance(data, str) else data
+                    if len(raw) >= 2 and raw[:1] in (b"[", b"{"):
+                        socket.on_message_callback(socket, decode_json(raw, 2 * 1024 * 1024))
+                    else:
+                        original(data)
+
+                socket.handle_text_or_binary_message = receive
+            return socket
+
+        client.client = public_socket
+
+    if venue == "gate":
+        # spot.obu sends zero amounts to remove a level. Snapshot quantities
+        # remain strictly positive, including those parsed by REST.
+        @exact
+        def deltas(side: Any, rows: Any) -> None:
+            for row in rows:
+                if not isinstance(row, list) or len(row) < 2:
+                    raise ReadError(Failure.MALFORMED)
+                side.store(money(row[0], positive=True), money(row[1]))
+
+        client.handle_bid_asks = deltas
+
+    if venue not in ("xt", "bitfinex"):
+        return
+
+    # In 4.5.91, XT negates bid prices for indexing. Bitfinex P0 also
+    # compares and negates signed sizes. Both operations fail on SDK strings.
+    def level(row: Any, key: int) -> Any:
+        return money(row[key], positive=key == 0, signed=venue == "bitfinex" and key == 2)
+
+    def scalar(value: Any) -> Any:
+        return money(value)
+
+    def wrap(handler: Any) -> Callable[..., Any]:
+        @exact
+        def handle(*args: Any, **kwargs: Any) -> Any:
+            # The pinned callbacks are synchronous. Restore both instance
+            # methods before returning control to any other SDK operation.
+            safe, parse = client.safe_number, client.parse_number
+            client.safe_number, client.parse_number = level, scalar
+            try:
+                return handler(*args, **kwargs)
+            finally:
+                client.safe_number, client.parse_number = safe, parse
+
+        return handle
+
+    client.handle_order_book = wrap(client.handle_order_book)
+    if venue == "xt":
+        client.handle_book_delta = wrap(client.handle_book_delta)
+    else:
+        client.handle_checksum = wrap(client.handle_checksum)
+
+
+def normalize_book(raw: object, depth: int) -> dict[str, Any]:
+    """Numeric sorting of unified levels; map_book validates the resulting book."""
+    book = dict(mapping(raw))
+    for side in ("bids", "asks"):
+        levels = book.get(side)
+        if not isinstance(levels, list) or len(levels) > depth:
+            raise ReadError(Failure.MALFORMED)
+        book[side] = sorted(
+            levels, key=lambda level: money(level[0], positive=True), reverse=side == "bids"
+        )
+    return book
+
+
 class PublicCCXT:
     """Actual public implementation: no authenticated client can be configured."""
 
@@ -310,26 +492,7 @@ class PublicCCXT:
         )
         # Documented CCXT string math. Convert unified financial fields to
         # Decimal at our boundary; Decimal is not a documented SDK numeric mode.
-        self._client.number = str
-
-        def exact_bid_ask(
-            bidask: Any,
-            priceKey: Any = 0,
-            amountKey: Any = 1,
-            countOrIdKey: Any = 2,
-        ) -> list[object]:
-            # The pinned base parser hardcodes safe_float, ignoring .number.
-            # Preserve the raw decimal before CCXT sorts/normalizes the book.
-            level: list[object] = [
-                money(bidask[priceKey], positive=True),
-                money(bidask[amountKey], positive=True),
-            ]
-            count = self._client.safe_integer(bidask, countOrIdKey)
-            if count is not None:
-                level.append(count)
-            return level
-
-        self._client.parse_order_book_bid_ask = exact_bid_ask
+        configure_exact_book_numbers(self._client)
         self._client.has["fetchCurrencies"] = False
         self._client.fetch = self._fetch
         if venue in {"xt", "bingx"}:
@@ -447,16 +610,43 @@ class PublicCCXT:
         self._fetching = True
         self._requests += 1  # attempted requests consume budget, even on timeout
         started = time.monotonic_ns()
+        endpoint = (
+            CATALOG_ENDPOINTS[self.venue]
+            if self._catalog
+            else ENDPOINTS[self.venue][endpoint_index]
+        )
+        parameters = tuple(sorted(key for key, _ in parse_qsl(urlsplit(url).query)))
         status = None
         size = 0
         outcome = "OK"
+
+        async def pace() -> None:
+            delay = self._limits.min_interval_ms / 1000 - (started - self._last_ns) / 1e9
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._last_ns = time.monotonic_ns()
+
+        async def before_direct() -> None:
+            nonlocal started
+            if self._requests >= self._limits.requests:
+                raise ReadError(Failure.BUDGET)
+            elapsed = (time.monotonic_ns() - started) // 1_000_000
+            self._evidence.append(
+                RequestEvidence(
+                    endpoint.path, parameters, None, elapsed, 0, Failure.UNAVAILABLE.value
+                )
+            )
+            self._requests += 1
+            started = time.monotonic_ns()
+            await pace()
+
         try:
             async with asyncio.timeout(self._limits.timeout_ms / 1000):
-                delay = self._limits.min_interval_ms / 1000 - (started - self._last_ns) / 1e9
-                if delay > 0:
-                    await asyncio.sleep(delay)
-                self._last_ns = time.monotonic_ns()
-                reply = await self._wire.get(url, self._limits)
+                await pace()
+                if isinstance(self._wire, HTTPWire):
+                    reply = await self._wire.get(url, self._limits, before_direct=before_direct)
+                else:
+                    reply = await self._wire.get(url, self._limits)
                 status, size = reply.status, len(reply.body)
                 if status in {418, 429}:
                     raise ReadError(Failure.RATE_LIMIT)
@@ -479,15 +669,10 @@ class PublicCCXT:
             outcome = failure.value
             raise ReadError(failure) from None
         finally:
-            endpoint = (
-                CATALOG_ENDPOINTS[self.venue]
-                if self._catalog
-                else ENDPOINTS[self.venue][endpoint_index]
-            )
             self._evidence.append(
                 RequestEvidence(
                     endpoint.path,
-                    tuple(sorted(key for key, _ in parse_qsl(urlsplit(url).query))),
+                    parameters,
                     status,
                     (time.monotonic_ns() - started) // 1_000_000,
                     size,
@@ -516,19 +701,10 @@ class PublicCCXT:
         if symbol != SYMBOL or depth != (25 if self.venue == "bitfinex" else 20):
             raise ReadError(Failure.POLICY)
         try:
-            book = dict(mapping(await self._client.fetch_order_book(symbol, depth)))
+            book = normalize_book(await self._client.fetch_order_book(symbol, depth), depth)
             # The pinned SDK sorts string prices lexicographically (Bitfinex
             # uses its own book parser). Sort unified levels numerically;
             # map_book still validates quantities, duplicates and crossed books.
-            for side in ("bids", "asks"):
-                levels = book.get(side)
-                if not isinstance(levels, list) or len(levels) > depth:
-                    raise ReadError(Failure.MALFORMED)
-                book[side] = sorted(
-                    levels,
-                    key=lambda level: money(level[0], positive=True),
-                    reverse=side == "bids",
-                )
             return book
         except Exception as exc:
             raise ReadError(classify(exc)) from None

@@ -116,11 +116,8 @@ void rank_departure(std::size_t i, std::int64_t now, PairDecision reason,
     if (reason == PairDecision::NoFeatures) ++missing_offers;
 }
 Rational rank_sell_price(Pair& p, const Source& source, const Rational& ordinary) const {
-    const auto target = source.rules.round(source.money_scale.decode(p.metrics.spent) /
-        p.exact_quantity() * rank_tp_factor, true);
-    const auto unit_cost = source.money_scale.encode(target * source.rules.amount_tick);
-    p.rank_reduced_sell = target < ordinary && p.quantity >= source.rules.minimum_lots &&
-        unit_cost * p.quantity >= source.minimum_cost_units;
+    const auto target = source.rules.round(p.sale_cost(source) * rank_tp_factor, true);
+    p.rank_reduced_sell = target < ordinary && source.sell_fits(target, source.sell_lots(p.quantity));
     return p.rank_reduced_sell ? target : ordinary;
 }
 void apply_pending_rank_sell(Pair& p, const Source& source, const Integer& mark, std::int64_t now) {

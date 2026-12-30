@@ -2,6 +2,25 @@
 
 **I8 harness and one-hour public observation completed; full acceptance pending. LIVE: DISABLED.**
 
+The owner's [Python live-owner amendment](docs/LIVE_CORE.md) implements the
+selected C++ research configuration and risk semantics in Python: isolated venue
+funding, complete BUY grids, one aggregate SELL, ranking, portfolio TP and raw-binary
+recovery. `gridctl live --state /absolute/new-state --config
+research/python_mr_paper.example.json status` opens the current P12 MR example
+without a C++ library. It starts with zero funding and exchange orders disabled.
+For offline `supervise`, supply [final minutes and listing snapshots](docs/LIVE_CORE.md#mr-inputs).
+With explicit public read permission, `supervise --public-stream` instead reads
+[automatic USDT listings and closed minutes](docs/LIVE_CORE.md#automatic-mr-observations-in-the-python-paper-supervisor).
+The earlier `research/python_paper.example.json` retains hourly observations.
+The retained `gridctl native`
+C++ owner and the older Python/SQLite implementation below preserve their original
+contracts. Current conformance, recovery evidence and remaining account/activation
+limits are documented in `docs/LIVE_CORE.md`.
+The Python owner also supports bounded spawned workers through
+`import-history-batch JOBS.bin --workers 2` and an asynchronous offline order-batch
+gateway. Both retain one financial writer; batch limits, smoke measurements and
+shutdown/recovery rules are in the same document.
+
 This repository establishes the specification, reproducible Python environment,
 strict safe configuration, offline diagnostics and a deterministic Decimal
 strategy core for a spot grid bot. The single-owner SQLite ledger assigns

@@ -33,9 +33,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
+from grid.instruments import instrument_exclusion
 from scripts.module1_selection.audit import (
     ALIASES,
-    LEVERAGED,
     MAX_TIMESTAMP,
     MINUTE,
     RECORD,
@@ -198,7 +198,9 @@ def scan_file(
         "quote": fields[1] if len(fields) == 3 else "UNKNOWN",
         "gap_format": gap_format,
         "filename_valid": len(fields) == 3 and path.suffix == ".bin",
-        "suspect_leveraged_name": bool(len(fields) == 3 and LEVERAGED.search(fields[2])),
+        "suspect_leveraged_name": bool(
+            len(fields) == 3 and instrument_exclusion(fields[0], fields[2])
+        ),
         "bytes": before.st_size,
         "complete_records": 0,
         "trailing_bytes": before.st_size % 24,

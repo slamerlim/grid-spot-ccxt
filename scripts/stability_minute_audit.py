@@ -28,8 +28,10 @@ class Wait:
     replacements: int = 0
     missing: int = 0
     minimum: int = 0
+    maximum: int = 0
     no_cross: int = 0
     minimum_bound: bool = False
+    maximum_bound: bool = False
     last_limit: F = F()
     last_observation: int = 0
 
@@ -37,6 +39,8 @@ class Wait:
     def pending_reason(self) -> str:
         if self.end - self.last_observation > MINUTE:
             return "missing"
+        if self.maximum_bound:
+            return "maximum"
         return "minimum" if self.minimum_bound else "no_cross"
 
     def verify(
@@ -48,6 +52,9 @@ class Wait:
         start: int,
         stop: int,
         price: F | None,
+        *,
+        defer_start: bool = False,
+        allow_missing_takeover: bool = False,
     ) -> None:
         """Verify a single owner's leg, including the old order at takeover."""
         terminal = not self.filled and stop == self.end
@@ -62,30 +69,55 @@ class Wait:
         )
         floor = F(rules["min_cost"]) / qty
         minimum = price_round(floor, rules, True) if floor else F()
+        maximum = F(rules["max_cost"]) / qty if "max_cost" in rules else None
+        if maximum is not None and price is not None:
+            require(price <= maximum, "SELL exceeds max_cost")
         lo, hi = bars["ms"].searchsorted([first, last])
-        require(lo < len(bars) and bars["ms"][lo] == first, "missing TP minute")
+        if lo == len(bars) or bars["ms"][lo] != first:
+            require(defer_start and lo > 0, "missing TP minute")
+            # The global signal cancels any earlier SELL. Only a fresh open can
+            # post its successor. Include the absent signal minute exactly once.
+            posted = int(bars["ms"][lo]) if lo < len(bars) else self.end
+            self.missing += (min(posted, last) - first) // MINUTE
+            if posted >= stop:
+                require(terminal, "global SELL before or at first fresh quote")
+                self.last_limit = F()
+                self.minimum_bound = False
+                self.maximum_bound = False
+                self.last_observation = int(bars["ms"][lo - 1])
+                return
+            first = start = posted
         opening = bars["p"][lo]
         phase = (start - first) // 1000
-        raw = price_round(F(float(opening[phases[phase]])), rules, True)
-        self.last_limit = max(minimum, raw)
-        self.minimum_bound = raw < minimum
-        self.last_observation = first
+
+        def post(mark: F, at: int, review: bool) -> None:
+            rounded = price_round(mark, rules, True)
+            limit = max(rounded, minimum)
+            self.maximum_bound = maximum is not None and limit > maximum
+            self.minimum_bound = not self.maximum_bound and rounded < minimum
+            if self.maximum_bound:
+                self.last_limit = F()
+            else:
+                if review and self.last_limit and limit != self.last_limit:
+                    self.replacements += 1
+                self.last_limit = limit
+            self.last_observation = at
+
+        post(F(float(opening[phases[phase]])), first, False)
 
         def point(mark: F, at: int) -> None:
             if price is not None and at == stop:
                 require(
-                    mark > self.last_limit == price,
+                    mark > self.last_limit == price > 0,
                     f"incorrect minute SELL price or crossing {self.symbol} {at}",
                 )
                 return
-            require(mark <= self.last_limit, f"missed minute SELL {self.symbol} {at}")
+            require(
+                not self.last_limit or mark <= self.last_limit,
+                f"missed minute SELL {self.symbol} {at}",
+            )
             if at % MINUTE == 0:
-                rounded = price_round(mark, rules, True)
-                limit = max(rounded, minimum)
-                self.replacements += int(limit != self.last_limit)
-                self.minimum_bound = rounded < minimum
-                self.last_limit = limit
-                self.last_observation = at
+                post(mark, at, True)
 
         # A quote cannot execute the order it just created.
         for j in range(phase + 1, 4):
@@ -99,6 +131,15 @@ class Wait:
         self.missing += (last - first) // MINUTE - 1 - int(hi - lo - 1)
         for offset in range(lo + 1, hi, 4096):
             block = bars[offset : min(offset + 4096, hi)]
+            # No order exists until a whole, tick-rounded sale fits the maximum.
+            if (
+                not self.last_limit
+                and maximum is not None
+                and (minimum > maximum or F(float(block["p"][:, 0].min())) > maximum)
+            ):
+                self.maximum += len(block)
+                self.last_observation = int(block["ms"][-1])
+                continue
             # A notional floor can bind for months. Prove the whole block using exact
             # extrema, avoiding a Fraction conversion per quote during long waits.
             if (
@@ -106,8 +147,9 @@ class Wait:
                 and F(float(block["p"][:, 1].max())) <= minimum
                 and price_round(F(float(block["p"][:, 0].max())), rules, True) < minimum
             ):
-                self.replacements += int(self.last_limit != minimum)
+                self.replacements += int(bool(self.last_limit) and self.last_limit != minimum)
                 self.last_limit = minimum
+                self.maximum_bound = False
                 self.minimum_bound = True
                 self.minimum += len(block)
                 self.last_observation = int(block["ms"][-1])
@@ -117,11 +159,18 @@ class Wait:
                 point(F(float(bar["p"][0])), at)
                 # After the opening review, the same SELL applies to H, L and C.
                 require(
-                    F(float(bar["p"][1])) <= self.last_limit, f"missed SELL in {self.symbol} {at}"
+                    not self.last_limit or F(float(bar["p"][1])) <= self.last_limit,
+                    f"missed SELL in {self.symbol} {at}",
                 )
                 self.minimum += int(self.minimum_bound)
-                self.no_cross += int(not self.minimum_bound)
+                self.maximum += int(self.maximum_bound)
+                self.no_cross += int(not self.minimum_bound and not self.maximum_bound)
         if not terminal:
+            if allow_missing_takeover and (hi == len(bars) or bars["ms"][hi] != last):
+                # The venue leg has been checked through the last actual price.
+                # A global takeover can cancel it inside a gap without a fill.
+                require(price is None and stop < self.end, "SELL during a quote gap")
+                return
             require(hi < len(bars) and bars["ms"][hi] == last, "missing SELL or takeover minute")
             for j in range((stop - last) // 1000 + 1):
                 point(F(float(bars["p"][hi, phases[j]])), last + j * 1000)
@@ -142,10 +191,15 @@ def _stats(waits: list[Wait]) -> Row:
             first_ms=w.first,
             wait_ms=w.end - w.first,
             cost=str(w.cost),
-            last_limit=str(w.last_limit),
+            last_limit=str(w.last_limit) if w.last_limit else None,
             last_observed_minute=w.last_observation,
             minimum_bound=w.minimum_bound,
             reason=w.pending_reason,
+            **(
+                dict(maximum_minutes=w.maximum, maximum_bound=w.maximum_bound)
+                if w.maximum or w.maximum_bound
+                else {}
+            ),
             minimum_minutes=w.minimum,
             missing_minutes=w.missing,
             no_cross_minutes=w.no_cross,
@@ -169,6 +223,8 @@ def _stats(waits: list[Wait]) -> Row:
         closed_mean_minutes=str(times[True] / costs[True] / MINUTE) if elapsed else None,
         pending=pending,
     )
+    if any(w.maximum or w.maximum_bound for w in waits):
+        result["maximum_minutes"] = sum(w.maximum for w in waits)
     for name, quantile in (("p50", 50), ("p95", 95), ("max", 100)):
         result[name + "_minutes"] = (
             str(F(elapsed[(len(elapsed) * quantile - 1) // 100], MINUTE)) if elapsed else None
@@ -182,9 +238,11 @@ def _stats(waits: list[Wait]) -> Row:
 class MinuteAudit:
     """Each position belongs to one venue, regardless of global takeover."""
 
-    def __init__(self, release_venue: bool) -> None:
+    def __init__(self, release_venue: bool, *, allow_missing_global: bool = False) -> None:
         self.release_venue = release_venue
+        self.allow_missing_global = allow_missing_global
         self.signals: dict[str, list[int]] = {}
+        self.global_signals: set[str] = set()
         self.by_venue: dict[str, list[Wait]] = defaultdict(list)
         self.other_buys = {v: [0, 0] for v in VENUES}
 
@@ -198,7 +256,12 @@ class MinuteAudit:
 
     def start(self, symbol: str, at: int, global_tp: bool) -> None:
         seq = self.signals.setdefault(symbol, [])
-        require(not seq or (global_tp and len(seq) == 1 and seq[0] < at), "duplicate exit")
+        require(
+            not seq or (global_tp and symbol not in self.global_signals and seq[0] < at),
+            "duplicate exit",
+        )
+        if global_tp:
+            self.global_signals.add(symbol)
         seq.append(at)
 
     def check(
@@ -213,10 +276,14 @@ class MinuteAudit:
         price: F | None,
     ) -> None:
         seq = self.signals.pop(symbol)
+        defer = self.allow_missing_global and symbol in self.global_signals
+        self.global_signals.discard(symbol)
         wait = Wait(symbol, seq[0], at, basis, price is not None, len(seq) > 1)
         if wait.takeover:
-            wait.verify(bars, rules, phases, qty, seq[0], seq[1], None)
-        wait.verify(bars, rules, phases, qty, seq[-1], at, price)
+            wait.verify(
+                bars, rules, phases, qty, seq[0], seq[1], None, allow_missing_takeover=defer
+            )
+        wait.verify(bars, rules, phases, qty, seq[-1], at, price, defer_start=defer)
         self.by_venue[symbol.partition(":")[0]].append(wait)
 
     def summary(self) -> Row:

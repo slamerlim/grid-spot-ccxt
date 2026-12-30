@@ -1,0 +1,61 @@
+{
+  "configuration": {
+    "exchange_tp_pct": "5.0",
+    "global_tp_pct": "2.0",
+    "grid_depth_pct": "60",
+    "id": "full-P12",
+    "independent_minute_tp_cycles_v1": true,
+    "portfolio_selection_v1": {
+      "one_per_venue": true,
+      "score": "protected",
+      "top_k": 40,
+      "weight": "fixed"
+    },
+    "prepost_full_grid_v1": true,
+    "record_portfolio_phases_v1": true,
+    "step_pct": "5.0",
+    "tp_freshness_v1": "portfolio",
+    "tp_pct": "8.0"
+  },
+  "live_enabled": false,
+  "note": "Historical B1 rule assumptions and OHLC fills are not live market-rule or fill evidence.",
+  "provenance": {
+    "historical_scenario": {
+      "market_rule_policy": "B1",
+      "months": 24,
+      "price_order": "ohlc"
+    },
+    "source_plan": "/opt/grid-runs/rules-20261218-r4/runs/24-ohlc-B1/plan.json",
+    "source_plan_sha256": "0d25bce3f79e02bfe89f89d596208455562d4462ff495e2a52976f95322f2479",
+    "source_result_index": "/opt/grid-runs/rules-20261218-r4/qa.json",
+    "source_result_index_sha256": "ccf18c30671df94b5fafa5ed83d58a18133e3b2cddc70cbfccf67b9771285c30"
+  },
+  "schema": "grid-live-profile-selection-v1",
+  "scope": {
+    "initial_venues": [
+      "okx",
+      "htx",
+      "gate",
+      "xt",
+      "bingx",
+      "kucoin",
+      "bitfinex"
+    ],
+    "quote": "USDT",
+    "scan": "all_eligible_active_symbols",
+    "spot_only": true
+  },
+  "selected_result_uid": "a9ec5f1be419a1daa8d8828edcba6255",
+  "status": "selected profile; not a runnable live configuration",
+  "strategy_plan_options": {
+    "execution_model": "limit_orders_v1",
+    "grid_buy_policy_v2": "skip",
+    "matrix_kind": "aggregate_tp_v1",
+    "observed_bars_v1": true,
+    "release_closed_pairs_on_global_tp_v1": true,
+    "release_closed_pairs_on_venue_tp_v1": true,
+    "reprice_sell_on_new_minute_v1": true,
+    "reprice_sell_on_scope_tp_v1": true,
+    "selection_review_minutes": 60
+  }
+}

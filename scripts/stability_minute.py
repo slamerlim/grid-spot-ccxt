@@ -13,7 +13,7 @@ from scripts.research_accounting_output import require
 from scripts.results_accounting import verified
 from scripts.run_daily_balances import Batch, replay_plan
 from scripts.run_global_tp_release import WINDOWS
-from scripts.run_stability import PARENTS, replay, status
+from scripts.run_stability import PARENTS, current_plan, replay, status
 
 Row = dict[str, Any]
 R10_SHA = "b9bd31e97a4b26383665cd086af0f6f3307e5210de4c3b9e9b55997f9a755635"
@@ -89,7 +89,7 @@ def validate_plan(plan: Row, group: str) -> None:
         and plan.get("release_closed_pairs_on_global_tp_v1") is True
         and plan.get("reprice_sell_on_scope_tp_v1") is True
         and plan.get("reprice_sell_on_new_minute_v1") is True
-        and plan.get("delay_buy_1m_v1") is True
+        and ("delay_buy_1m_v1" not in plan or plan["delay_buy_1m_v1"] is True)
         and plan.get("grid_buy_policy_v2") == "skip"
         and not set(OMIT).intersection(plan)
         and not plan.get("stale_zero_tp_v1")
@@ -120,7 +120,7 @@ def make_inputs(binary: Path, root: Path, observed: Path) -> dict[str, Row]:
             if group.removesuffix("hold") != source:
                 continue
             name = f"{prefix}-{group}"
-            cfg = {k: v for k, v in base.items() if k not in OMIT}
+            cfg = {k: v for k, v in current_plan(base).items() if k not in OMIT}
             cfg.update(
                 configurations=configurations(group),
                 release_closed_pairs_on_global_tp_v1=True,

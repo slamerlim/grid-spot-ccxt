@@ -12,12 +12,30 @@ from scripts import stability_minute as prior
 from scripts.research_accounting_output import require
 from scripts.results_accounting import verified
 from scripts.run_daily_balances import Batch, replay_plan
-from scripts.run_stability import replay, status
+from scripts.run_stability import current_plan, replay, status
 
 Row = dict[str, Any]
 ARMS = tuple(replace(a, independent=True) for a in prior.ARMS if a.release)
 BY_ID = {a.config()["id"]: a for a in ARMS}
 GROUPS = ("standard", "complete", "observed")
+
+
+def resolve_panel(plan: Row, group: str, root: Path | None = None) -> Any:
+    """Identify the exact roster even when studies reuse a cadence label."""
+    from scripts import stability_families, stability_independent, stability_top_leaders
+
+    for panel in (stability_independent, stability_top_leaders, stability_families):
+        if group in panel.GROUPS and plan["configurations"] == panel.configurations(group):
+            panel.validate_plan(plan, group)
+            return panel
+    if root is not None and (root / "study.json").is_file():
+        from scripts.stability_search import SearchPanel, validate_plan
+
+        active = SearchPanel(root)
+        validate_plan(plan, group)
+        require(active.configurations(group) == plan["configurations"], "unbound search packet")
+        return active
+    raise ValueError("unknown independent TP roster")
 
 
 def configurations(group: str) -> list[Row]:
@@ -50,7 +68,7 @@ def make_inputs(root: Path, binary: Path, parent: str) -> tuple[Row, dict[str, R
         receipt = run.read_json(verified(folder / "verified.json", sha))
         template = run.read_json(verified(folder / "plan.json", receipt["plan_sha256"]))
         prior.validate_plan(template, group)
-        cfg = dict(template, configurations=configurations(group), resume=False)
+        cfg = dict(current_plan(template), configurations=configurations(group), resume=False)
         validate_plan(cfg, group)
         plans[name] = replay_plan(
             Batch(binary, cfg), root / name, len(cfg["configurations"]), prior.READERS

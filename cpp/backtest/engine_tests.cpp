@@ -80,7 +80,7 @@ void public_transition_guards() {
     for (const std::string currency : {"QUOTE", "BASE", "TOKEN"}) {
         auto overreserved = working;
         overreserved.fee_balances["TOKEN"] = 0;
-        overreserved.orders.front().reserves[currency] = currency == "QUOTE" ? overreserved.quote_cash + 1 : 1;
+        overreserved.orders.front().reserves[currency] = currency == "QUOTE" ? overreserved.quote_cash + 1 : grid::Units(1);
         refuse({overreserved, {}, {}, true}, "replay reservation exceeds finite ownership");
     }
     grid::Simulator uncertain(s, c, model);
@@ -213,8 +213,84 @@ void exchange_limit_guards() {
     check(gate.metrics.notices.contains("LIMIT price-protection reference restored"),
           "reference recovery replans known synthetic state explicitly");
 }
+void structured_state_serialization() {
+    auto c = context(); grid::EngineState s;
+    s.scope = {"v\n\t\b\f\r\1", "a\"\\", "é/USDT", std::string("n\0x",3), "grid", "cycle"};
+    // Frozen from the previous serializer: field order, control escapes and
+    // absent optional policy fields are part of the existing trace bytes.
+    const std::string expected = R"JSON({"scope":{"venue":"v\u000a\u0009\u0008\u000c\u000d\u0001","account":"a\"\\","symbol":"é/USDT","allocation":"n\u0000x","strategy":"grid","cycle":"cycle"},"quote_cash":"0","fee_balances":[],"config_revision":1,"market_generation":1,"phase":"inactive","mode":"active","control_revision":0,"round_id":1,"next_id":1,"next_level":1,"ladder_credits":0,"anchor":null,"seed_id":null,"orders":[],"fills":[],"lots":[],"position_cost":"0","realized_pnl":"0","reconcile_reason":null,"reconcile_revision":0,"sell_dirty":false,"replacements":0})JSON";
+    check(grid::engine_state_json(s,c) == expected, "legacy state bytes retain order and exact control escapes");
+    check(nlohmann::json(grid::engine_state_value(s,c)) == nlohmann::json::parse(expected),
+          "structured state retains the frozen legacy schema");
+    const auto huge = q("123456789012345678901234567890123456789.123456789012");
+    s.quote_cash = grid::Units::exact(huge,c.quote_quantum);
+    s.anchor = q("100.125"); s.seed_id = 0; s.reconcile_reason = "known\nreason";
+    s.fee_balances["TOKEN"] = grid::Units::exact(q("2"),c.token_quantum);
+    grid::EngineOrder order; order.id=1; order.price=q("100"); order.amount=grid::Units::exact(q("1"),c.base_quantum);
+    order.fee_rule=c.buy_fee; order.level=0; order.terminal_amount=0; order.terminal_proven=true;
+    order.reserves["QUOTE"] = grid::Units::exact(q("100"),c.quote_quantum); s.orders.push_back(order);
+    grid::FillEvent fill{s.scope,"trade\n1",1,q(".125"),q("100"),std::nullopt}; s.fills.push_back(fill);
+    fill.trade_id="trade2"; fill.fees=std::vector<grid::ActualFee>{}; s.fills.push_back(fill);
+    fill.trade_id="trade3"; fill.fees=std::vector<grid::ActualFee>{{"TOKEN",q(".001"),q(".005")}};
+    s.fills.push_back(fill); s.lots.push_back({1,grid::Units::exact(q(".125"),c.base_quantum),q("100")});
+    c.policy.log_percent_grid=true; s.entry_reference=q("99.99"); s.full_grid_placed=true;
+    c.sweep_orders=grid::SweepOrderContext{
+        grid::sweep::orders::PairPolicy({{"step_pct","5"},{"tp_pct","8"}}),
+        grid::sweep::orders::Rules({{"price_mode","tick"},{"price_tick",".01"},{"amount_tick",".001"},
+                                   {"min_amount",".001"},{"min_cost","5"}})};
+    s.position_principal=grid::Units::exact(q("12.5"),c.quote_quantum);
+    const nlohmann::json value=grid::engine_state_value(s,c);
+    check(value == nlohmann::json::parse(grid::engine_state_json(s,c)),
+          "populated state structured and text forms preserve every field");
+    check(value.at("quote_cash") == huge.str() && value.at("orders")[0].at("terminal_amount") == "0" &&
+          value.at("orders")[0].at("level") == 0 && value.at("seed_id") == 0,
+          "structured state retains large exact amounts and present zero optionals");
+    check(value.at("round_id").is_number_unsigned() && value.at("seed_id").is_number_unsigned() &&
+          value.at("orders")[0].at("id").is_number_unsigned() && value.at("fills")[0].at("order_id").is_number_unsigned(),
+          "structured integer kinds match text parsing and existing binary tags");
+    s.round_id=-1;
+    const auto negative=grid::engine_state_value(s,c);
+    check(negative.at("round_id").is_number_integer() && !negative.at("round_id").is_number_unsigned(),
+          "negative integers retain signed representation");
+    s.round_id=1;
+    check(value.at("fills")[0].at("fees").is_null() && value.at("fills")[1].at("fees").empty() &&
+          value.at("fills")[2].at("fees")[0].at("quote_value") == "0.005",
+          "structured state distinguishes unknown, zero and converted fees");
+    check(value.at("entry_reference") == "99.99" && value.at("full_grid_placed") == true &&
+          value.at("position_principal") == "12.5" && value.at("sweep_full_grid_placed") == true,
+          "structured state preserves both optional research policy extensions");
+    check(nlohmann::json::parse(grid::observation_json(s,c)).at("state") == value &&
+          nlohmann::json::parse(grid::transition_json({s,{}, {},true},c)).at("after").at("state") == value,
+          "observation and transition use the same structured state schema");
+}
+void sweep_scope_reseed() {
+    auto c=context(); c.policy.max_open_orders=100;
+    c.sweep_orders=grid::SweepOrderContext{
+        grid::sweep::orders::PairPolicy({{"step_pct","5"},{"tp_pct","8"}}),
+        grid::sweep::orders::Rules({{"price_mode","tick"},{"price_tick",".01"},{"amount_tick",".001"},
+                                   {"min_amount",".001"},{"min_cost","5"}})};
+    auto s=initial(c); s.round_id=7; s.last_executed_sell_price=q("80"); s.sweep_reseed=true;
+    check(grid::engine_state_value(s,c).at("sweep_reseed") == true,
+          "pending scope reseed is represented durably");
+    const auto result=grid::reduce(s,grid::StartEvent{s.scope},c);
+    check(!result.commands.empty() && result.state.anchor == q("100") && !result.state.sweep_reseed &&
+          result.state.full_grid_placed && result.state.orders.front().role == "seed" &&
+          result.state.orders.front().price == q("100"),
+          "completed scope exit starts a full new grid with fresh-book seed and anchor");
+    check(!grid::engine_state_value(result.state,c).contains("sweep_reseed"),
+          "consumed scope reseed flag preserves the ordinary serialized schema");
+    auto starved=s; starved.quote_cash=grid::Units::exact(q("1"),c.quote_quantum);
+    const auto waiting=grid::reduce(starved,grid::StartEvent{starved.scope},c);
+    check(waiting.state.orders.empty() && !waiting.state.full_grid_placed && waiting.state.sweep_reseed,
+          "insufficient full-grid funding retains the pending fresh scope reseed");
+    s.sweep_reseed=false;
+    const auto ordinary=grid::reduce(s,grid::StartEvent{s.scope},c);
+    check(!ordinary.commands.empty() && ordinary.state.anchor == q("80") &&
+          ordinary.state.orders.front().role == "ladder" && ordinary.state.orders.front().price < q("80"),
+          "ordinary pair reentry keeps its last-sell anchor and lower grid without seed");
+}
 } // namespace
 int main() {
-    try { direct_admission(); public_transition_guards(); gap_and_policies(); exchange_limit_guards(); std::cout << checks << " engine integration checks passed\n"; return 0; }
+    try { direct_admission(); public_transition_guards(); gap_and_policies(); exchange_limit_guards(); structured_state_serialization(); sweep_scope_reseed(); std::cout << checks << " engine integration checks passed\n"; return 0; }
     catch (const std::exception& error) { std::cerr << "engine check " << checks << ": " << error.what() << '\n'; return 1; }
 }

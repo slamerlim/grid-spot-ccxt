@@ -32,7 +32,6 @@ def test_only_the_tp_restart_differs_across_arms() -> None:
             release_closed_pairs_on_venue_tp_v1=True,
             reprice_sell_on_scope_tp_v1=True,
             reprice_sell_on_new_minute_v1=True,
-            delay_buy_1m_v1=True,
             grid_buy_policy_v2="skip",
             single_daily_v1=True,
         )
@@ -158,7 +157,6 @@ def test_top_annual_leaders_share_four_checked_books_without_a_second_replay() -
             release_closed_pairs_on_venue_tp_v1=True,
             reprice_sell_on_scope_tp_v1=True,
             reprice_sell_on_new_minute_v1=True,
-            delay_buy_1m_v1=True,
             grid_buy_policy_v2="skip",
             single_daily_v1=True,
         )

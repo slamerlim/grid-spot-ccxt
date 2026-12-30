@@ -19,7 +19,8 @@ import msgpack  # type: ignore[import-untyped]
 from scripts import research_sweep as run
 from scripts.research_accounting_output import financial_rows, require
 from scripts.research_sweep_binary import engine_results
-from scripts.results_accounting import HOUR, METRICS, MONTH_FIELDS, verified
+from scripts.research_sweep_matrix import check_balance_summary
+from scripts.results_accounting import HOUR, METRICS, MONTH_FIELDS, RP_30D_FIELDS, verified
 from scripts.results_gallery import (
     BUY_GRACE_INFO,
     BUY_GRACE_SCHEMA,
@@ -35,7 +36,9 @@ from scripts.results_viewer_jobs import DetailCatalog
 Row = dict[str, Any]
 RUNS = Path("/opt/grid-runs")
 STATS = (
+    "minutes",
     "spent_max",
+    *RP_30D_FIELDS,
     "rp",
     "profit_closed",
     "total_pnl",
@@ -47,8 +50,6 @@ STATS = (
     "sharpe",
     "sortino",
     "spent",
-    "spent_mean",
-    "spent_median",
 )
 PARAMS = ("step_pct", "tp_pct", "exchange_tp_pct", "global_tp_pct", "buy_floor_pct")
 RULE_FLAGS = (
@@ -341,7 +342,7 @@ def import_case(
         cid,
         period,
         order,
-        binding["pairs"]["rows"],
+        params.get("eligible_pairs", binding["pairs"]["rows"]),
         detail,
         signals,
         float(F(monthly)) if monthly is not None else None,
@@ -477,6 +478,7 @@ def import_native(
     activity: Row | None = None,
 ) -> None:
     """Attach the same exact reservations and event clocks to monthly and daily cards."""
+    check_balance_summary(frame)
     totals, months = financial_rows(frame)
     cycles = frame["aggregate_cycles"]
     reserves: Row = {}
@@ -773,7 +775,7 @@ def finish(stage: Path, extra: Path | None, destination: Path) -> Path:
         added = w.db.execute("select count(*) from cases where study=?", (name,)).fetchone()[0]
         require(added > 0 and added == publication.get("cases", added), "incomplete extra study")
     w.finish()
-    manifest = validate(stage)
+    manifest = validate(stage, index_staging=True)
     require(
         manifest["rows"] > 0 and set(manifest["counts"]) == {"chart"},
         "no recoverable financial cards",

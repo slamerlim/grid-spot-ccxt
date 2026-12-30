@@ -1,6 +1,8 @@
 #pragma once
 
 #include "market.hpp"
+#include "sweep_order_policy.hpp"
+#include "engine_units.hpp"
 
 #include <map>
 #include <variant>
@@ -26,6 +28,12 @@ struct Book {
     Rational bid, ask;
     std::int64_t observed_ms = 0, generation = 0;
 };
+// The existing event/fill/cancel reducer is reused for the selected research
+// order economics. Ranking and scope TP remain owned by the sweep controller.
+struct SweepOrderContext {
+    sweep::orders::PairPolicy policy;
+    sweep::orders::Rules rules;
+};
 struct EngineContext {
     Market market;
     Policy policy;
@@ -42,6 +50,7 @@ struct EngineContext {
     // Explicit research-only switches; defaults preserve Python baseline.
     std::string entry_policy = "seed_min_limit", ladder_policy = "ladder_multi";
     std::string reentry_policy = "reentry_near_fresh_book";
+    std::optional<SweepOrderContext> sweep_orders;
     [[nodiscard]] bool fresh(std::int64_t observed_ms) const;
     [[nodiscard]] const Rational& quantum(std::string_view currency) const;
     void validate_limit(const Rational& price, const Rational& amount, bool buy) const;
@@ -83,25 +92,29 @@ struct EngineOrder {
     bool buy = true;
     std::string role;
     Rational price;
-    std::int64_t amount = 0, filled = 0, gross_cost = 0, acquisition_fee = 0;
+    Units amount = 0, filled = 0, gross_cost = 0, acquisition_fee = 0;
     std::int64_t config_revision = 0, generation = 0;
-    std::map<std::string, std::int64_t> reserves;
+    std::map<std::string, Units> reserves;
     Fee fee_rule;
     std::optional<unsigned> level;
     bool acknowledged = false, unknown = false, cancel_requested = false;
-    std::optional<std::int64_t> terminal_amount;
+    std::optional<Units> terminal_amount;
     bool terminal_proven = false;
     [[nodiscard]] bool terminal() const;
-    [[nodiscard]] std::int64_t remaining() const;
+    [[nodiscard]] Units remaining() const;
 };
 struct EngineLot {
-    std::int64_t order_id, quantity;
+    std::int64_t order_id;
+    Units quantity;
     Rational execution_price;
 };
 struct EngineState {
     Scope scope;
-    std::int64_t quote_cash = 0, position_cost = 0, realized_pnl = 0;
-    std::map<std::string, std::int64_t> fee_balances;
+    Units quote_cash = 0, position_cost = 0, realized_pnl = 0;
+    // Gross acquisition principal is separate from fee-inclusive accounting.
+    // Only the current sweep's gross percentage TP uses this value.
+    Units position_principal = 0;
+    std::map<std::string, Units> fee_balances;
     std::int64_t config_revision = 1, generation = 1;
     std::string phase = "inactive", mode = "active";
     std::int64_t control_revision = 0, round_id = 1, next_id = 1;
@@ -109,6 +122,7 @@ struct EngineState {
     std::optional<Rational> anchor;
     std::optional<Rational> entry_reference;
     bool full_grid_placed = false;
+    bool sweep_reseed = false;
     std::optional<std::int64_t> seed_id;
     std::vector<EngineOrder> orders;
     std::vector<FillEvent> fills;
@@ -118,7 +132,7 @@ struct EngineState {
     bool sell_dirty = false;
     unsigned replacements = 0;
     std::optional<Rational> last_executed_sell_price;
-    [[nodiscard]] std::int64_t owned_base() const;
+    [[nodiscard]] Units owned_base() const;
 };
 struct Command {
     std::string type;
@@ -132,13 +146,15 @@ struct Transition {
     std::vector<std::string> notices;
     bool accepted = true;
 };
-[[nodiscard]] std::int64_t reserved(const EngineState&, const EngineContext&, std::string_view currency);
-[[nodiscard]] std::int64_t available_quote(const EngineState&, const EngineContext&);
+[[nodiscard]] Units reserved(const EngineState&, const EngineContext&, std::string_view currency);
+[[nodiscard]] Units available_quote(const EngineState&, const EngineContext&);
 [[nodiscard]] std::vector<Rational> floor_grid_prices(const Rational& entry, const EngineContext&);
 [[nodiscard]] Transition reduce(EngineState state, const Event&, const EngineContext&);
 [[nodiscard]] Transition request_cancel(EngineState state, std::int64_t order_id);
 [[nodiscard]] Transition place_exit(EngineState state, const EngineContext&, const Rational& price,
                                     const Rational& amount);
 [[nodiscard]] std::string observation_json(const EngineState&, const EngineContext&);
+[[nodiscard]] nlohmann::json engine_state_value(const EngineState&, const EngineContext&);
+[[nodiscard]] std::string engine_state_json(const EngineState&, const EngineContext&);
 [[nodiscard]] std::string transition_json(const Transition&, const EngineContext&);
 } // namespace grid

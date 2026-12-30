@@ -28,6 +28,29 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def _residue_only(
+    frame: dict[str, Any], scope: str, b: dict[str, Any], metrics: dict[str, Any]
+) -> bool:
+    """A flat trading scope may still own a verified, entirely free sub-lot."""
+    residue = frame.get("audited_ending_residues", {})
+    costs = []
+    for pair, item in residue.items():
+        if scope == "total" or pair.split(":", 1)[0] == scope:
+            cost = Fraction(item["spent"])
+            require(cost > 0 and Fraction(item["quantity"]) > 0, "invalid ending residue")
+            costs.append(cost)
+    if not costs:
+        return False
+    value = Fraction(b["base_cost_total"])
+    return (
+        value > 0
+        and value == Fraction(b["base_cost_free"]) == Fraction(metrics["open_value"])
+        and Fraction(b["base_cost_used"]) == 0
+        and Fraction(b["spent"]) == Fraction(metrics["spent"]) == sum(costs)
+        and Fraction(metrics["unrealized_gross"]) == value - sum(costs)
+    )
+
+
 def financial_rows(frame: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     balances = frame["balances"]
     require(balances["schema"] == "grid-balance-statistics-v1", "unrecognized balance schema")
@@ -97,7 +120,15 @@ def financial_rows(frame: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any
                 type(count) is int
                 and count >= 0
                 and type(state["exiting"]) is bool
-                and (count > 0) == (Fraction(b["base_cost_total"]) > 0),
+                and (
+                    (count > 0 and Fraction(b["base_cost_total"]) > 0)
+                    or (count == 0 and Fraction(b["base_cost_total"]) == 0)
+                    or (
+                        count == 0
+                        and not state["exiting"]
+                        and _residue_only(frame, scope, b, metrics)
+                    )
+                ),
                 "invalid ending inventory",
             )
             row.update(open_positions=count, exit_pending=state["exiting"])

@@ -12,6 +12,7 @@ from scripts import stability_independent as prior
 from scripts.research_accounting_output import require
 from scripts.results_accounting import verified
 from scripts.run_daily_balances import Batch, replay_plan
+from scripts.run_stability import current_plan
 from scripts.stability_minute import READERS
 
 Row = dict[str, Any]
@@ -110,7 +111,7 @@ def make_inputs(root: Path, binary: Path, parent: str) -> tuple[Row, dict[str, R
                 group = variant + str(review)
                 name = old + str(review)
                 cfg = dict(
-                    template,
+                    current_plan(template),
                     configurations=configurations(group),
                     resume=False,
                     selection_review_minutes=review,

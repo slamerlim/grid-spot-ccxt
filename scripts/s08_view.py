@@ -101,11 +101,14 @@ def comparison_page() -> None:
     table = []
     if units == "usdt":
         st.caption(
-            "В таблице показан чистый результат закрытий в USDT. "
+            "В таблице показан реализованный PnL в USDT. "
             "Порядок строк и достижение цели определяются процентом от пика spent."
         )
     else:
-        st.caption("Месячный RP указан в процентах от пика spent. Разница с контролем — в п. п.")
+        st.caption(
+            "Среднемесячный реализованный PnL указан в процентах от пика spent. "
+            "Разница с контролем — в п. п."
+        )
     for r in ranked:
         cfg = params[r["id"]]
         row: dict[str, Any] = {
@@ -121,12 +124,18 @@ def comparison_page() -> None:
                 control = annual_rp_per_month(rows[study.CONTROL][order], units)
                 if monthly is None or control is None:
                     raise ValueError("В отчёте отсутствует денежный результат закрытий.")
-                for field, label in (("rp", "Годовой RP"), ("spent_max", "Пик spent")):
+                for field, label in (
+                    ("rp", "Реализованный PnL за год"),
+                    ("spent_max", "Пик spent"),
+                ):
                     row[f"{label}, USDT · {name}"] = float(Fraction(path[field]))
-                row[f"Средний RP, USDT · {name}"] = float(monthly)
+                row[f"Среднемесячный реализованный PnL, USDT · {name}"] = float(monthly)
                 row[f"К контролю, USDT · {name}"] = float(monthly - control)
             else:
-                for field, label in (("rates", "Средний RP, %"), ("deltas", "К контролю, п. п.")):
+                for field, label in (
+                    ("rates", "Среднемесячный реализованный PnL, %"),
+                    ("deltas", "К контролю, п. п."),
+                ):
                     val = r[field][n]
                     row[f"{label} · {name}"] = float(val) if val is not None else None
         row["Цель в обоих порядках"] = r["target"]

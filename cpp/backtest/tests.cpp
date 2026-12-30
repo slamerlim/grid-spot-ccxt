@@ -169,6 +169,12 @@ void source() {
     const auto raw = record(60000, {1.25F, 1.5F, 1.0F, 1.375F});
     const auto bar = grid::decode(raw);
     check(bar.timestamp == 60000 && bar.prices[0].exact() == q("1.25"), "little endian layout");
+    std::array<std::byte, grid::record_bytes + 1> unaligned {};
+    std::copy(raw.begin(), raw.end(), unaligned.begin() + 1);
+    const auto values = grid::decode_values(std::span(unaligned).subspan(1));
+    check(values.timestamp == bar.timestamp && std::equal(raw.begin(), raw.end(), bar.raw.begin()), "original candle retained");
+    for (std::size_t i = 0; i < values.prices.size(); ++i)
+        check(values.prices[i].bits == bar.prices[i].bits, "unaligned sweep candle");
     check(bar.prices[2].rounding_radius() == q("0.000000059604644775390625"), "power-of-two half ULP");
     check(!bar.prices[2].buy_crossed(q("1"), true) && bar.prices[2].buy_crossed(q("1"), false), "strict versus touch buy");
     const auto upper_boundary = bar.prices[2].exact() + bar.prices[2].rounding_radius();

@@ -7,8 +7,8 @@
 
 namespace grid {
 namespace {
-Rational base_value(std::int64_t units, const EngineContext& context) { return Rational(units) * context.base_quantum; }
-Rational quote_value(std::int64_t units, const EngineContext& context) { return Rational(units) * context.quote_quantum; }
+Rational base_value(const Units& units, const EngineContext& context) { return Rational(units) * context.base_quantum; }
+Rational quote_value(const Units& units, const EngineContext& context) { return Rational(units) * context.quote_quantum; }
 } // namespace
 Simulator::Simulator(EngineState initial, EngineContext facts, BarModel assumptions)
     : state(std::move(initial)), context(std::move(facts)), model(std::move(assumptions)) {
